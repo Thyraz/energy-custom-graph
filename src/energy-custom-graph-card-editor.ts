@@ -2917,6 +2917,19 @@ export class EnergyCustomGraphCardEditor
     const expanded = this._expandedTermKeys.has(termKey);
     const operationLabel = this._formatOperation(operation);
     const isGroup = term.calculation !== undefined;
+    const inputMode: "statistic" | "constant" | "group" = isGroup
+      ? "group"
+      : term.constant !== undefined
+        ? "constant"
+        : "statistic";
+    const inputButtons: Array<{
+      value: "statistic" | "constant" | "group";
+      label: string;
+    }> = [
+      { value: "statistic", label: "Entity" },
+      { value: "constant", label: "Constant" },
+      { value: "group", label: "Group" },
+    ];
     const descriptor = isGroup
       ? `Group · ${term.calculation?.terms?.length ?? 0} terms`
       : term.statistic_id && term.statistic_id.trim().length
@@ -2929,7 +2942,7 @@ export class EnergyCustomGraphCardEditor
     return this._renderExpansionPanel({
       title: operationLabel,
       leading: this._renderDragHandle(
-        "series-term-drag-handle",
+        termPath.length === 1 ? "series-term-drag-handle" : "term-group-drag-handle",
         "Drag to reorder term"
       ),
       summary: descriptor,
@@ -2950,6 +2963,12 @@ export class EnergyCustomGraphCardEditor
       body: html`
         <div class="term-body column">
           ${this._renderTermOperationField(seriesIndex, termPath, operation)}
+          <div class="field full-width">
+            <label>Input type</label>
+            ${this._renderButtonToggleGroup(inputButtons, inputMode, (value) =>
+              this._setTermMode(seriesIndex, termPath, value)
+            )}
+          </div>
           ${isGroup
             ? this._renderCalculationGroup(seriesIndex, termPath, term.calculation!)
             : html`
@@ -2971,13 +2990,24 @@ export class EnergyCustomGraphCardEditor
       <div class="term-group">
         <span class="subtitle">Group terms</span>
         ${calculation.terms?.length
-          ? calculation.terms.map(
-              (term, termIndex) => html`
-                <div class="term-group-item">
-                  ${this._renderCalculationTerm(seriesIndex, [...groupPath, termIndex], term)}
+          ? html`
+              <ha-sortable
+                handle-selector=".term-group-drag-handle"
+                draggable-selector=".term-sortable-item"
+                @item-moved=${(ev: CustomEvent<{ oldIndex: number; newIndex: number }>) =>
+                  this._handleCalculationTermMoved(ev, seriesIndex, groupPath)}
+              >
+                <div class="native-sortable-list">
+                  ${calculation.terms.map(
+                    (term, termIndex) => html`
+                      <div class="term-sortable-item term-group-item">
+                        ${this._renderCalculationTerm(seriesIndex, [...groupPath, termIndex], term)}
+                      </div>
+                    `
+                  )}
                 </div>
-              `
-            )
+              </ha-sortable>
+            `
           : html`<p class="hint">No terms configured yet.</p>`}
         ${this._renderNativeAddButton("Add group term", () =>
           this._addGroupCalculationTerm(seriesIndex, groupPath)
@@ -3022,12 +3052,7 @@ export class EnergyCustomGraphCardEditor
       return html`<p>Loading...</p>`;
     }
 
-    const mode: "statistic" | "constant" =
-      term.constant !== undefined ? "constant" : "statistic";
-    const buttons: Array<{ value: "statistic" | "constant"; label: string }> = [
-      { value: "statistic", label: "Entity" },
-      { value: "constant", label: "Constant" },
-    ];
+    const mode = term.constant !== undefined ? "constant" : "statistic";
     const id = normalizeStatisticId(term.statistic_id);
     const attribute = term.attribute?.trim() || undefined;
     const resolution = this._resolveStatisticSource(id);
@@ -3040,12 +3065,6 @@ export class EnergyCustomGraphCardEditor
       ? term.stat_type ?? DEFAULT_ATTRIBUTE_STAT_TYPE
       : term.stat_type ?? selectDefaultStatisticType(metadata) ?? "";
     return html`
-      <div class="field full-width">
-        <label>Input type</label>
-        ${this._renderButtonToggleGroup(buttons, mode, (value) =>
-          this._setTermMode(seriesIndex, termPath, value)
-        )}
-      </div>
       ${mode === "statistic"
         ? html`
             <ha-entity-picker
@@ -3183,15 +3202,23 @@ export class EnergyCustomGraphCardEditor
   private _setTermMode(
     seriesIndex: number,
     termPath: number[],
-    mode: "statistic" | "constant"
+    mode: "statistic" | "constant" | "group"
   ) {
     this._mutateTerm(seriesIndex, termPath, (draft) => {
-      if (mode === "statistic") {
+      if (mode === "group") {
         draft.constant = undefined;
+        draft.statistic_id = undefined;
+        draft.attribute = undefined;
+        draft.stat_type = undefined;
+        draft.calculation = draft.calculation ?? { terms: [] };
+      } else if (mode === "statistic") {
+        draft.constant = undefined;
+        draft.calculation = undefined;
         if (!draft.statistic_id) {
           draft.statistic_id = "";
         }
       } else {
+        draft.calculation = undefined;
         draft.statistic_id = undefined;
         draft.attribute = undefined;
         draft.stat_type = undefined;
@@ -4502,10 +4529,16 @@ export class EnergyCustomGraphCardEditor
 
   private _handleCalculationTermMoved(
     ev: CustomEvent<{ oldIndex: number; newIndex: number }>,
-    seriesIndex: number
+    seriesIndex: number,
+    groupPath: number[] = []
   ): void {
     ev.stopPropagation();
-    this._moveCalculationTerm(seriesIndex, ev.detail.oldIndex, ev.detail.newIndex);
+    this._moveCalculationTerm(
+      seriesIndex,
+      groupPath,
+      ev.detail.oldIndex,
+      ev.detail.newIndex
+    );
   }
 
   private _handleHeaderCalculationTermMoved(
@@ -4708,40 +4741,49 @@ export class EnergyCustomGraphCardEditor
 
   private _moveCalculationTerm(
     seriesIndex: number,
+    groupPath: number[],
     oldIndex: number,
     newIndex: number
   ) {
     const series = [...(this._config!.series ?? [])];
     const target = { ...series[seriesIndex] };
-    const calculation = target.calculation;
-    if (!calculation?.terms) {
+    const group = this._getCalculationGroup(seriesIndex, groupPath);
+    if (
+      !target.calculation ||
+      !group?.terms ||
+      !this._canMoveIndex(group.terms, oldIndex, newIndex)
+    ) {
       return;
     }
-    const terms = [...calculation.terms];
-    if (!this._canMoveIndex(terms, oldIndex, newIndex)) {
-      return;
-    }
-
-    terms.splice(newIndex, 0, terms.splice(oldIndex, 1)[0]);
-    target.calculation = { ...calculation, terms };
+    target.calculation = this._updateCalculationAtPath(
+      target.calculation,
+      groupPath,
+      (current) => {
+        const terms = [...(current.terms ?? [])];
+        terms.splice(newIndex, 0, terms.splice(oldIndex, 1)[0]);
+        return { ...current, terms };
+      }
+    );
     series[seriesIndex] = target;
     this._updateConfig("series", series);
     this._expandedSeries = new Set(this._expandedSeries).add(seriesIndex);
 
+    const depth = groupPath.length;
     const nextKeys = new Set<string>();
     this._expandedTermKeys.forEach((key) => {
       const parsed = this._parseTermKey(key);
-      if (!parsed || parsed.seriesIndex !== seriesIndex) {
+      const inMovedGroup =
+        parsed !== undefined &&
+        parsed.seriesIndex === seriesIndex &&
+        parsed.termPath.length > depth &&
+        groupPath.every((index, level) => parsed.termPath[level] === index);
+      if (!parsed || !inMovedGroup) {
         nextKeys.add(key);
         return;
       }
-      const [topIndex, ...rest] = parsed.termPath;
-      nextKeys.add(
-        this._termKey(seriesIndex, [
-          this._remapMovedIndex(topIndex, oldIndex, newIndex),
-          ...rest,
-        ])
-      );
+      const termPath = [...parsed.termPath];
+      termPath[depth] = this._remapMovedIndex(termPath[depth], oldIndex, newIndex);
+      nextKeys.add(this._termKey(seriesIndex, termPath));
     });
     this._expandedTermKeys = nextKeys;
   }
