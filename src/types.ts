@@ -46,6 +46,7 @@ export interface EnergyCustomGraphCalculationTerm {
   add?: number;
   operation?: EnergyCustomGraphCalculationOperation;
   constant?: number;
+  calculation?: EnergyCustomGraphCalculationConfig;
   clip_min?: number;
   clip_max?: number;
 }
