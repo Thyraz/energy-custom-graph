@@ -4728,15 +4728,30 @@ export class EnergyCustomGraphCardEditor
     );
     series[seriesIndex] = target;
     this._updateConfig("series", series);
-    const removedPrefix = this._termKey(seriesIndex, termPath);
-    const nextKeys: string[] = [];
+    const depth = groupPath.length;
+    const nextKeys = new Set<string>();
     this._expandedTermKeys.forEach((key) => {
-      if (key === removedPrefix || key.startsWith(`${removedPrefix}.`)) {
+      const parsed = this._parseTermKey(key);
+      const inRemovedGroup =
+        parsed !== undefined &&
+        parsed.seriesIndex === seriesIndex &&
+        parsed.termPath.length > depth &&
+        groupPath.every((index, level) => parsed.termPath[level] === index);
+      if (!parsed || !inRemovedGroup) {
+        nextKeys.add(key);
         return;
       }
-      nextKeys.push(key);
+      const keyIndex = parsed.termPath[depth];
+      if (keyIndex === termIndex) {
+        return;
+      }
+      const shifted = [...parsed.termPath];
+      if (keyIndex > termIndex) {
+        shifted[depth] = keyIndex - 1;
+      }
+      nextKeys.add(this._termKey(seriesIndex, shifted));
     });
-    this._expandedTermKeys = new Set(nextKeys);
+    this._expandedTermKeys = nextKeys;
   }
 
   private _moveCalculationTerm(
