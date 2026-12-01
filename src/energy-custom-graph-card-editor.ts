@@ -1,4 +1,11 @@
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  type TemplateResult,
+} from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant, LovelaceCardEditor } from "custom-card-helpers";
 import { fireEvent } from "custom-card-helpers";
@@ -363,7 +370,7 @@ export class EnergyCustomGraphCardEditor
           ids.add(id);
         }
       }
-      series.calculation?.terms?.forEach((term) => {
+      this._flattenTerms(series.calculation).forEach((term) => {
         const id = normalizeStatisticId(term.statistic_id);
         if (id) {
           ids.add(id);
@@ -371,6 +378,14 @@ export class EnergyCustomGraphCardEditor
       });
     });
     return Array.from(ids);
+  }
+
+  private _flattenTerms(
+    calculation: EnergyCustomGraphCalculationConfig | undefined
+  ): EnergyCustomGraphCalculationTerm[] {
+    return (calculation?.terms ?? []).flatMap((term) =>
+      term.calculation ? this._flattenTerms(term.calculation) : [term]
+    );
   }
 
   private async _ensureStatisticMetadataForConfig(
@@ -1102,7 +1117,7 @@ export class EnergyCustomGraphCardEditor
       return undefined;
     }
     if (source === "calculation") {
-      const terms = series.calculation?.terms ?? [];
+      const terms = this._flattenTerms(series.calculation);
       for (const term of terms) {
         if (!normalizeStatisticId(term.statistic_id)) {
           continue;
@@ -2876,7 +2891,7 @@ export class EnergyCustomGraphCardEditor
                     ${calculation.terms.map(
                       (term, termIndex) => html`
                         <div class="term-sortable-item">
-                          ${this._renderCalculationTerm(index, termIndex, term)}
+                          ${this._renderCalculationTerm(index, [termIndex], term)}
                         </div>
                       `
                     )}
@@ -2894,20 +2909,23 @@ export class EnergyCustomGraphCardEditor
 
   private _renderCalculationTerm(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     term: EnergyCustomGraphCalculationTerm
-  ) {
+  ): TemplateResult {
     const operation = term.operation ?? "add";
-    const termKey = `${seriesIndex}-${termIndex}`;
+    const termKey = this._termKey(seriesIndex, termPath);
     const expanded = this._expandedTermKeys.has(termKey);
     const operationLabel = this._formatOperation(operation);
-    const descriptor = term.statistic_id && term.statistic_id.trim().length
-      ? term.attribute?.trim()
-        ? `${term.statistic_id.trim()} · ${term.attribute.trim()}`
-        : term.statistic_id.trim()
-      : term.constant !== undefined
-        ? `Constant: ${term.constant}`
-        : "No input selected";
+    const isGroup = term.calculation !== undefined;
+    const descriptor = isGroup
+      ? `Group · ${term.calculation?.terms?.length ?? 0} terms`
+      : term.statistic_id && term.statistic_id.trim().length
+        ? term.attribute?.trim()
+          ? `${term.statistic_id.trim()} · ${term.attribute.trim()}`
+          : term.statistic_id.trim()
+        : term.constant !== undefined
+          ? `Constant: ${term.constant}`
+          : "No input selected";
     return this._renderExpansionPanel({
       title: operationLabel,
       leading: this._renderDragHandle(
@@ -2923,7 +2941,7 @@ export class EnergyCustomGraphCardEditor
             .label=${"Remove term"}
             @click=${(ev: Event) => {
               ev.stopPropagation();
-              this._removeCalculationTerm(seriesIndex, termIndex);
+              this._removeCalculationTerm(seriesIndex, termPath);
             }}
           >
             <ha-icon icon="mdi:delete"></ha-icon>
@@ -2931,18 +2949,46 @@ export class EnergyCustomGraphCardEditor
       `,
       body: html`
         <div class="term-body column">
-          ${this._renderTermOperationField(seriesIndex, termIndex, operation)}
-          ${this._renderTermSourceFields(seriesIndex, termIndex, term)}
-          ${this._renderTermTransformFields(seriesIndex, termIndex, term)}
+          ${this._renderTermOperationField(seriesIndex, termPath, operation)}
+          ${isGroup
+            ? this._renderCalculationGroup(seriesIndex, termPath, term.calculation!)
+            : html`
+                ${this._renderTermSourceFields(seriesIndex, termPath, term)}
+                ${this._renderTermTransformFields(seriesIndex, termPath, term)}
+              `}
         </div>
       `,
       className: "term-panel",
     });
   }
 
+  private _renderCalculationGroup(
+    seriesIndex: number,
+    groupPath: number[],
+    calculation: EnergyCustomGraphCalculationConfig
+  ): TemplateResult {
+    return html`
+      <div class="term-group">
+        <span class="subtitle">Group terms</span>
+        ${calculation.terms?.length
+          ? calculation.terms.map(
+              (term, termIndex) => html`
+                <div class="term-group-item">
+                  ${this._renderCalculationTerm(seriesIndex, [...groupPath, termIndex], term)}
+                </div>
+              `
+            )
+          : html`<p class="hint">No terms configured yet.</p>`}
+        ${this._renderNativeAddButton("Add group term", () =>
+          this._addGroupCalculationTerm(seriesIndex, groupPath)
+        )}
+      </div>
+    `;
+  }
+
   private _renderTermOperationField(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     operation: EnergyCustomGraphCalculationTerm["operation"]
   ) {
     const current = operation ?? "add";
@@ -2953,7 +2999,7 @@ export class EnergyCustomGraphCardEditor
           @change=${(ev: Event) =>
             this._updateTerm(
               seriesIndex,
-              termIndex,
+              termPath,
               "operation",
               (ev.target as HTMLSelectElement).value as EnergyCustomGraphCalculationTerm["operation"]
             )}
@@ -2969,7 +3015,7 @@ export class EnergyCustomGraphCardEditor
 
   private _renderTermSourceFields(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     term: EnergyCustomGraphCalculationTerm
   ) {
     if (!this.hass) {
@@ -2997,7 +3043,7 @@ export class EnergyCustomGraphCardEditor
       <div class="field full-width">
         <label>Input type</label>
         ${this._renderButtonToggleGroup(buttons, mode, (value) =>
-          this._setTermMode(seriesIndex, termIndex, value)
+          this._setTermMode(seriesIndex, termPath, value)
         )}
       </div>
       ${mode === "statistic"
@@ -3008,10 +3054,10 @@ export class EnergyCustomGraphCardEditor
               .label=${"Entity"}
               allow-custom-entity
               @value-changed=${(ev: CustomEvent) =>
-                this._handleTermStatisticChanged(seriesIndex, termIndex, ev.detail.value || undefined)}
+                this._handleTermStatisticChanged(seriesIndex, termPath, ev.detail.value || undefined)}
             ></ha-entity-picker>
             ${this._renderAttributeField(id, attribute, (value) =>
-              this._handleTermAttributeChanged(seriesIndex, termIndex, value)
+              this._handleTermAttributeChanged(seriesIndex, termPath, value)
             )}
             <div class="field">
               <label>Statistic type</label>
@@ -3020,7 +3066,7 @@ export class EnergyCustomGraphCardEditor
                 @change=${(ev: Event) =>
                   this._updateTerm(
                     seriesIndex,
-                    termIndex,
+                    termPath,
                     "stat_type",
                     (ev.target as HTMLSelectElement).value as EnergyCustomGraphStatisticType
                   )}
@@ -3069,7 +3115,7 @@ export class EnergyCustomGraphCardEditor
               onInput: (value) =>
                 this._updateTermNumber(
                   seriesIndex,
-                  termIndex,
+                  termPath,
                   "constant",
                   value
                 ),
@@ -3080,7 +3126,7 @@ export class EnergyCustomGraphCardEditor
 
   private _renderTermTransformFields(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     term: EnergyCustomGraphCalculationTerm
   ) {
     if (term.constant !== undefined) {
@@ -3095,7 +3141,7 @@ export class EnergyCustomGraphCardEditor
         onInput: (value) =>
           this._updateTermNumber(
             seriesIndex,
-            termIndex,
+            termPath,
             "multiply",
             value
           ),
@@ -3105,7 +3151,7 @@ export class EnergyCustomGraphCardEditor
         type: "number",
         value: term.add !== undefined ? String(term.add) : "",
         onInput: (value) =>
-          this._updateTermNumber(seriesIndex, termIndex, "add", value),
+          this._updateTermNumber(seriesIndex, termPath, "add", value),
       })}
       ${this._renderTextInput({
         label: "Clip min",
@@ -3114,7 +3160,7 @@ export class EnergyCustomGraphCardEditor
         onInput: (value) =>
           this._updateTermNumber(
             seriesIndex,
-            termIndex,
+            termPath,
             "clip_min",
             value
           ),
@@ -3126,7 +3172,7 @@ export class EnergyCustomGraphCardEditor
         onInput: (value) =>
           this._updateTermNumber(
             seriesIndex,
-            termIndex,
+            termPath,
             "clip_max",
             value
           ),
@@ -3136,10 +3182,10 @@ export class EnergyCustomGraphCardEditor
 
   private _setTermMode(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     mode: "statistic" | "constant"
   ) {
-    this._mutateTerm(seriesIndex, termIndex, (draft) => {
+    this._mutateTerm(seriesIndex, termPath, (draft) => {
       if (mode === "statistic") {
         draft.constant = undefined;
         if (!draft.statistic_id) {
@@ -4596,32 +4642,66 @@ export class EnergyCustomGraphCardEditor
     this._expandedTermKeys = new Set(this._expandedTermKeys).add(`${index}-${newTermIndex}`);
   }
 
-  private _removeCalculationTerm(seriesIndex: number, termIndex: number) {
+  private _addGroupCalculationTerm(seriesIndex: number, groupPath: number[]) {
     const series = [...(this._config!.series ?? [])];
     const target = { ...series[seriesIndex] };
-    if (!target.calculation?.terms) {
+    if (!target.calculation) {
       return;
     }
-    const terms = [...target.calculation.terms];
-    terms.splice(termIndex, 1);
-    target.calculation = { ...target.calculation, terms };
+    target.calculation = this._updateCalculationAtPath(
+      target.calculation,
+      groupPath,
+      (group) => ({
+        ...group,
+        terms: [...(group.terms ?? []), { operation: "add" }],
+      })
+    );
     series[seriesIndex] = target;
     this._updateConfig("series", series);
+    this._expandedSeries = new Set(this._expandedSeries).add(seriesIndex);
+    const groupLength =
+      this._getCalculationGroup(seriesIndex, groupPath)?.terms?.length ?? 1;
+    this._expandedTermKeys = new Set(this._expandedTermKeys).add(
+      this._termKey(seriesIndex, [...groupPath, groupLength - 1])
+    );
+  }
+
+  private _getCalculationGroup(
+    seriesIndex: number,
+    groupPath: number[]
+  ): EnergyCustomGraphCalculationConfig | undefined {
+    let group = this._config?.series?.[seriesIndex]?.calculation;
+    for (const index of groupPath) {
+      group = group?.terms?.[index]?.calculation;
+    }
+    return group;
+  }
+
+  private _removeCalculationTerm(seriesIndex: number, termPath: number[]) {
+    const series = [...(this._config!.series ?? [])];
+    const target = { ...series[seriesIndex] };
+    if (!target.calculation || !termPath.length) {
+      return;
+    }
+    const groupPath = termPath.slice(0, -1);
+    const termIndex = termPath[termPath.length - 1];
+    target.calculation = this._updateCalculationAtPath(
+      target.calculation,
+      groupPath,
+      (group) => ({
+        ...group,
+        terms: (group.terms ?? []).filter((_, index) => index !== termIndex),
+      })
+    );
+    series[seriesIndex] = target;
+    this._updateConfig("series", series);
+    const removedPrefix = this._termKey(seriesIndex, termPath);
     const nextKeys: string[] = [];
     this._expandedTermKeys.forEach((key) => {
-      const [seriesPart, termPart] = key.split("-");
-      const oldSeriesIndex = Number(seriesPart);
-      const oldTermIndex = Number(termPart);
-      if (oldSeriesIndex !== seriesIndex || Number.isNaN(oldTermIndex)) {
-        nextKeys.push(key);
+      if (key === removedPrefix || key.startsWith(`${removedPrefix}.`)) {
         return;
       }
-      if (oldTermIndex === termIndex) {
-        return;
-      }
-      nextKeys.push(
-        `${seriesIndex}-${oldTermIndex > termIndex ? oldTermIndex - 1 : oldTermIndex}`
-      );
+      nextKeys.push(key);
     });
     this._expandedTermKeys = new Set(nextKeys);
   }
@@ -4650,15 +4730,17 @@ export class EnergyCustomGraphCardEditor
 
     const nextKeys = new Set<string>();
     this._expandedTermKeys.forEach((key) => {
-      const [seriesPart, termPart] = key.split("-");
-      const oldSeriesIndex = Number(seriesPart);
-      const oldTermIndex = Number(termPart);
-      if (oldSeriesIndex !== seriesIndex || Number.isNaN(oldTermIndex)) {
+      const parsed = this._parseTermKey(key);
+      if (!parsed || parsed.seriesIndex !== seriesIndex) {
         nextKeys.add(key);
         return;
       }
+      const [topIndex, ...rest] = parsed.termPath;
       nextKeys.add(
-        `${seriesIndex}-${this._remapMovedIndex(oldTermIndex, oldIndex, newIndex)}`
+        this._termKey(seriesIndex, [
+          this._remapMovedIndex(topIndex, oldIndex, newIndex),
+          ...rest,
+        ])
       );
     });
     this._expandedTermKeys = nextKeys;
@@ -4666,11 +4748,11 @@ export class EnergyCustomGraphCardEditor
 
   private _updateTerm(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     key: keyof EnergyCustomGraphCalculationTerm,
     value: unknown
   ) {
-    this._mutateTerm(seriesIndex, termIndex, (draft) => {
+    this._mutateTerm(seriesIndex, termPath, (draft) => {
       if (key === "constant" && value !== undefined && value !== "") {
         draft.statistic_id = undefined;
         draft.attribute = undefined;
@@ -4689,34 +4771,87 @@ export class EnergyCustomGraphCardEditor
 
   private _updateTermNumber(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     key: keyof EnergyCustomGraphCalculationTerm,
     value: string
   ) {
     const parsed = value === "" ? undefined : Number(value);
-    this._updateTerm(seriesIndex, termIndex, key, parsed);
+    this._updateTerm(seriesIndex, termPath, key, parsed);
   }
 
   private _mutateTerm(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     mutator: (term: EnergyCustomGraphCalculationTerm) => void
   ) {
     const series = [...(this._config!.series ?? [])];
     const target = { ...series[seriesIndex] };
-    const calculation = target.calculation;
-    if (!calculation?.terms || termIndex < 0 || termIndex >= calculation.terms.length) {
+    if (!target.calculation) {
       return;
     }
-    const terms = [...calculation.terms];
-    const draft = { ...terms[termIndex] };
-    mutator(draft);
-    terms[termIndex] = draft;
-    target.calculation = { ...calculation, terms };
+    target.calculation = this._mutateCalculationTerm(
+      target.calculation,
+      termPath,
+      mutator
+    );
     series[seriesIndex] = target;
     this._updateConfig("series", series);
     this._expandedSeries = new Set(this._expandedSeries).add(seriesIndex);
-    this._expandedTermKeys = new Set(this._expandedTermKeys).add(`${seriesIndex}-${termIndex}`);
+    this._expandedTermKeys = new Set(this._expandedTermKeys).add(
+      this._termKey(seriesIndex, termPath)
+    );
+  }
+
+  private _mutateCalculationTerm(
+    calculation: EnergyCustomGraphCalculationConfig,
+    termPath: number[],
+    mutator: (term: EnergyCustomGraphCalculationTerm) => void
+  ): EnergyCustomGraphCalculationConfig {
+    const [head, ...rest] = termPath;
+    const terms = [...(calculation.terms ?? [])];
+    if (head === undefined || head < 0 || head >= terms.length) {
+      return calculation;
+    }
+    const draft = { ...terms[head] };
+    if (rest.length) {
+      if (!draft.calculation) {
+        return calculation;
+      }
+      draft.calculation = this._mutateCalculationTerm(
+        draft.calculation,
+        rest,
+        mutator
+      );
+    } else {
+      mutator(draft);
+    }
+    terms[head] = draft;
+    return { ...calculation, terms };
+  }
+
+  private _termKey(seriesIndex: number, termPath: number[]): string {
+    return `${seriesIndex}-${termPath.join(".")}`;
+  }
+
+  private _updateCalculationAtPath(
+    calculation: EnergyCustomGraphCalculationConfig,
+    groupPath: number[],
+    updater: (group: EnergyCustomGraphCalculationConfig) => EnergyCustomGraphCalculationConfig
+  ): EnergyCustomGraphCalculationConfig {
+    if (!groupPath.length) {
+      return updater(calculation);
+    }
+    const [head, ...rest] = groupPath;
+    const terms = [...(calculation.terms ?? [])];
+    const term = terms[head];
+    if (!term?.calculation) {
+      return calculation;
+    }
+    terms[head] = {
+      ...term,
+      calculation: this._updateCalculationAtPath(term.calculation, rest, updater),
+    };
+    return { ...calculation, terms };
   }
 
   private _updateCalculation(index: number, calculation: EnergyCustomGraphCalculationConfig) {
@@ -4861,11 +4996,11 @@ export class EnergyCustomGraphCardEditor
 
   private _handleTermAttributeChanged(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     attribute: string | undefined
   ) {
     let statisticId: string | undefined;
-    this._mutateTerm(seriesIndex, termIndex, (draft) => {
+    this._mutateTerm(seriesIndex, termPath, (draft) => {
       if (attribute) {
         if (!draft.attribute) {
           draft.stat_type = DEFAULT_ATTRIBUTE_STAT_TYPE;
@@ -4878,7 +5013,7 @@ export class EnergyCustomGraphCardEditor
       statisticId = normalizeStatisticId(draft.statistic_id);
     });
     if (!attribute && statisticId) {
-      void this._autoSelectTermStatisticType(seriesIndex, termIndex, statisticId);
+      void this._autoSelectTermStatisticType(seriesIndex, termPath, statisticId);
     }
   }
 
@@ -4902,12 +5037,12 @@ export class EnergyCustomGraphCardEditor
 
   private _handleTermStatisticChanged(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     rawStatisticId: string | undefined
   ) {
     const statisticId = normalizeStatisticId(rawStatisticId);
     let keepAttribute = false;
-    this._mutateTerm(seriesIndex, termIndex, (draft) => {
+    this._mutateTerm(seriesIndex, termPath, (draft) => {
       draft.statistic_id = statisticId || undefined;
       draft.constant = undefined;
       keepAttribute = this._entityHasAttribute(statisticId, draft.attribute);
@@ -4917,17 +5052,30 @@ export class EnergyCustomGraphCardEditor
       }
     });
     if (statisticId && !keepAttribute) {
-      void this._autoSelectTermStatisticType(seriesIndex, termIndex, statisticId);
+      void this._autoSelectTermStatisticType(seriesIndex, termPath, statisticId);
     }
+  }
+
+  private _getCalculationTerm(
+    seriesIndex: number,
+    termPath: number[]
+  ): EnergyCustomGraphCalculationTerm | undefined {
+    let calculation = this._config?.series?.[seriesIndex]?.calculation;
+    let term: EnergyCustomGraphCalculationTerm | undefined;
+    for (const index of termPath) {
+      term = calculation?.terms?.[index];
+      calculation = term?.calculation;
+    }
+    return term;
   }
 
   private async _autoSelectTermStatisticType(
     seriesIndex: number,
-    termIndex: number,
+    termPath: number[],
     statisticId: string
   ) {
     await this._ensureStatisticMetadata([statisticId]);
-    const term = this._config?.series?.[seriesIndex]?.calculation?.terms?.[termIndex];
+    const term = this._getCalculationTerm(seriesIndex, termPath);
     if (
       !term ||
       term.attribute ||
@@ -4937,7 +5085,7 @@ export class EnergyCustomGraphCardEditor
     }
     const metadata = this._getStatisticMetadata(statisticId);
     const nextType = selectDefaultStatisticType(metadata);
-    this._mutateTerm(seriesIndex, termIndex, (draft) => {
+    this._mutateTerm(seriesIndex, termPath, (draft) => {
       draft.stat_type = nextType;
     });
   }
@@ -5149,6 +5297,26 @@ export class EnergyCustomGraphCardEditor
     this._expandedTermKeys = expanded;
   }
 
+  private _parseTermKey(
+    key: string
+  ): { seriesIndex: number; termPath: number[] } | undefined {
+    const dash = key.indexOf("-");
+    const pathPart = key.slice(dash + 1);
+    if (dash < 0 || !pathPart) {
+      return undefined;
+    }
+    const seriesIndex = Number(key.slice(0, dash));
+    const termPath = pathPart.split(".").map(Number);
+    if (
+      !Number.isInteger(seriesIndex) ||
+      seriesIndex < 0 ||
+      termPath.some((index) => !Number.isInteger(index) || index < 0)
+    ) {
+      return undefined;
+    }
+    return { seriesIndex, termPath };
+  }
+
   private _syncExpandedState(series: EnergyCustomGraphSeriesConfig[]) {
     const validSeries = new Set<number>();
     this._expandedSeries.forEach((index) => {
@@ -5160,19 +5328,17 @@ export class EnergyCustomGraphCardEditor
 
     const validTerms = new Set<string>();
     this._expandedTermKeys.forEach((key) => {
-      const [seriesPart, termPart] = key.split("-");
-      const seriesIndex = Number(seriesPart);
-      const termIndex = Number(termPart);
-      if (
-        Number.isNaN(seriesIndex) ||
-        Number.isNaN(termIndex) ||
-        seriesIndex < 0 ||
-        seriesIndex >= series.length
-      ) {
+      const parsed = this._parseTermKey(key);
+      if (!parsed || parsed.seriesIndex >= series.length) {
         return;
       }
-      const termCount = series[seriesIndex]?.calculation?.terms?.length ?? 0;
-      if (termIndex >= 0 && termIndex < termCount) {
+      let calculation = series[parsed.seriesIndex]?.calculation;
+      let term: EnergyCustomGraphCalculationTerm | undefined;
+      for (const index of parsed.termPath) {
+        term = calculation?.terms?.[index];
+        calculation = term?.calculation;
+      }
+      if (term) {
         validTerms.add(key);
       }
     });
@@ -6608,6 +6774,20 @@ export class EnergyCustomGraphCardEditor
 
     .term-body .full-width {
       grid-column: 1 / -1;
+    }
+
+    .term-group {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-left: 12px;
+      border-left: 2px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+    }
+
+    .term-group-item {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
 
     .term-transform-title {

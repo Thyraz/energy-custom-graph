@@ -2042,7 +2042,7 @@ export class EnergyCustomGraphCard extends LitElement {
         this._getSeriesSource(series) === "calculation" &&
         (isCompare || !this._getCalculationSeriesTimeOffset(series))
       ) {
-        series.calculation?.terms?.forEach((term) => {
+        this._flattenCalculationTerms(series.calculation ?? { terms: [] }).forEach((term) => {
           const termStatType =
             term.stat_type ?? defaultStatType ?? EnergyCustomGraphCard.DEFAULT_STAT_TYPE;
           if (term.statistic_id && term.statistic_id.trim()) {
@@ -2497,6 +2497,16 @@ export class EnergyCustomGraphCard extends LitElement {
     return group;
   }
 
+  private _flattenCalculationTerms(
+    calculation: EnergyCustomGraphCalculationConfig
+  ): EnergyCustomGraphCalculationTerm[] {
+    return (calculation.terms ?? []).flatMap((term) =>
+      term.calculation
+        ? this._flattenCalculationTerms(term.calculation)
+        : [term]
+    );
+  }
+
   private _getCalculationTermStatisticRequests(
     series: EnergyCustomGraphSeriesConfig,
     calculation: EnergyCustomGraphCalculationConfig
@@ -2506,7 +2516,7 @@ export class EnergyCustomGraphCard extends LitElement {
   }> {
     const defaultStatType =
       series.stat_type ?? EnergyCustomGraphCard.DEFAULT_STAT_TYPE;
-    return (calculation.terms ?? [])
+    return this._flattenCalculationTerms(calculation)
       .map((term) => ({
         statisticId: getDataKey(term.statistic_id, term.attribute),
         statType:
@@ -3712,6 +3722,57 @@ export class EnergyCustomGraphCard extends LitElement {
       const multiplier = term.multiply ?? 1;
       const addition = term.add ?? 0;
 
+      if (term.calculation) {
+        const nested = this._evaluateCalculationSeries(
+          series,
+          term.calculation,
+          statistics,
+          metadata,
+          seriesIndex,
+          target,
+          context
+        );
+        const map = new Map<
+          number,
+          { value: number | null; start?: number; end?: number }
+        >();
+        const timeline: NonNullable<TermResolvedData["timeline"]> = [];
+        nested?.values.forEach((entry) => {
+          const timestamp = entry.end ?? entry.start;
+          if (timestamp === undefined) {
+            return;
+          }
+          const numeric =
+            typeof entry.change === "number" && Number.isFinite(entry.change)
+              ? entry.change
+              : null;
+          const processed =
+            numeric === null
+              ? null
+              : EnergyCustomGraphCard.clampValue(
+                  numeric * multiplier + addition,
+                  term.clip_min,
+                  term.clip_max
+                );
+          map.set(timestamp, { value: processed, start: entry.start, end: entry.end });
+          timeline.push({
+            timestamp,
+            value: processed,
+            start: entry.start,
+            end: entry.end,
+          });
+          timestampSet.add(timestamp);
+        });
+        timeline.sort((a, b) => a.timestamp - b.timestamp);
+        termData.push({
+          term,
+          data: map,
+          timeline: timeline.length ? timeline : undefined,
+          unit: nested?.unit ?? undefined,
+        });
+        return;
+      }
+
       if (term.statistic_id) {
         const dataKey = getDataKey(term.statistic_id, term.attribute);
         const raw = statistics?.[dataKey];
@@ -4212,7 +4273,11 @@ export class EnergyCustomGraphCard extends LitElement {
           );
         }
         terms.forEach((term, termIndex) => {
-          if (term.statistic_id === undefined && term.constant === undefined) {
+          if (
+            !term.calculation &&
+            term.statistic_id === undefined &&
+            term.constant === undefined
+          ) {
             console.warn(
               `[energy-custom-graph-card] Calculation term ${termIndex} of series ${index} is missing both statistic_id and constant. This term will be ignored.`
             );
