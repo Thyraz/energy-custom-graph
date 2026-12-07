@@ -6116,19 +6116,22 @@ export class EnergyCustomGraphCard extends LitElement {
   }
 
   private _advanceBucket(date: Date, period: StatisticsPeriod): Date {
+    // Day and longer periods are re-aligned after adding: date-fns keeps the
+    // wall-clock time, so a bucket that starts at 01:00 because DST began at
+    // midnight would otherwise shift every following bucket by one hour.
     switch (period) {
       case "5minute":
         return addMinutes(date, 5);
       case "hour":
         return addHours(date, 1);
       case "day":
-        return addDays(date, 1);
+        return this._alignBucketStart(addDays(date, 1).getTime(), period);
       case "week":
-        return addWeeks(date, 1);
+        return this._alignBucketStart(addWeeks(date, 1).getTime(), period);
       case "month":
-        return addMonths(date, 1);
+        return this._alignBucketStart(addMonths(date, 1).getTime(), period);
       case "year":
-        return addYears(date, 1);
+        return this._alignBucketStart(addYears(date, 1).getTime(), period);
       default:
         return addHours(date, 1);
     }
