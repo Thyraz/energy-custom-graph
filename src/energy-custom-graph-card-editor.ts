@@ -2971,10 +2971,8 @@ export class EnergyCustomGraphCardEditor
           </div>
           ${isGroup
             ? this._renderCalculationGroup(seriesIndex, termPath, term.calculation!)
-            : html`
-                ${this._renderTermSourceFields(seriesIndex, termPath, term)}
-                ${this._renderTermTransformFields(seriesIndex, termPath, term)}
-              `}
+            : this._renderTermSourceFields(seriesIndex, termPath, term)}
+          ${this._renderTermTransformFields(seriesIndex, termPath, term)}
         </div>
       `,
       className: "term-panel",
@@ -3204,6 +3202,14 @@ export class EnergyCustomGraphCardEditor
     termPath: number[],
     mode: "statistic" | "constant" | "group"
   ) {
+    const current = this._getCalculationTerm(seriesIndex, termPath);
+    if (
+      mode !== "group" &&
+      current?.calculation?.terms?.length &&
+      !window.confirm("Delete all terms inside this group?")
+    ) {
+      return;
+    }
     this._mutateTerm(seriesIndex, termPath, (draft) => {
       if (mode === "group") {
         draft.constant = undefined;
