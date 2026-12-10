@@ -852,8 +852,10 @@ export class EnergyCustomGraphCardEditor
         .active=${active}
         size="m"
         .fullWidth=${true}
-        @value-changed=${(ev: CustomEvent<{ value: T }>) =>
-          onChange(ev.detail.value)}
+        @value-changed=${(ev: CustomEvent<{ value: T }>) => {
+          onChange(ev.detail.value);
+          (ev.currentTarget as HTMLElement & { active: T }).active = active;
+        }}
       ></ha-button-toggle-group>
     `;
   }
