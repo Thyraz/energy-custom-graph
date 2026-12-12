@@ -394,6 +394,45 @@ export const createZonedBucketing = (
 };
 
 /**
+ * Lists the bucket starts from the bucket containing `start` up to `end` in the
+ * recorder's time zone. Day buckets step 24 h at a time and only fall back to
+ * the exact (slower) calculation around DST changes, so a range of decades
+ * stays cheap. Returns undefined when the time zone is unknown.
+ */
+export const buildZonedBucketSequence = (
+  period: StatisticsPeriod,
+  timeZone: string | undefined,
+  start: number,
+  end: number,
+  maxBuckets: number
+): number[] | undefined => {
+  const bucketing = createZonedBucketing(period, timeZone);
+  if (!bucketing) {
+    return undefined;
+  }
+  const formatter = period === "day" && timeZone ? getZonedFormatter(timeZone) : null;
+  const buckets: number[] = [];
+  let cursor = bucketing.align(start);
+  while (cursor <= end && buckets.length < maxBuckets) {
+    buckets.push(cursor);
+    let next: number | undefined;
+    if (formatter) {
+      const candidate = cursor + 24 * HOUR_MS;
+      const p = getZonedParts(formatter, candidate);
+      if (p.hour === 0 && p.minute === 0 && p.second === 0) {
+        next = candidate;
+      }
+    }
+    next ??= bucketing.advance(cursor);
+    if (next <= cursor) {
+      break;
+    }
+    cursor = next;
+  }
+  return buckets;
+};
+
+/**
  * Converts recorder history (fetched with attributes) into statistics keyed by
  * attribute data key. Without bucketing, every attribute change becomes one
  * point, like RAW history. With bucketing, values are aggregated into

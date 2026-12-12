@@ -49,6 +49,7 @@ import {
   attributeHistoryToStatistics,
   buildAttributeMetadata,
   buildAttributeStreamParams,
+  buildZonedBucketSequence,
   createZonedBucketing,
   fetchAttributeHistoryStates,
   getAttributeEntityIds,
@@ -6096,11 +6097,22 @@ export class EnergyCustomGraphCard extends LitElement {
       return [start];
     }
 
+    const maxIterations = 200000;
+    const zoned = buildZonedBucketSequence(
+      period,
+      this.hass?.config?.time_zone,
+      start,
+      end,
+      maxIterations
+    );
+    if (zoned) {
+      return zoned;
+    }
+
     const buckets: number[] = [];
     let cursor = this._alignBucketStart(start, period);
     const endDate = new Date(end);
     let safety = 0;
-    const maxIterations = 200000;
 
     while (cursor.getTime() <= endDate.getTime() && safety < maxIterations) {
       buckets.push(cursor.getTime());
@@ -6116,6 +6128,12 @@ export class EnergyCustomGraphCard extends LitElement {
   }
 
   private _advanceBucket(date: Date, period: StatisticsPeriod): Date {
+    // Statistics buckets follow the Home Assistant time zone, not the browser's:
+    // viewing the dashboard from another time zone must not shift them.
+    const zoned = createZonedBucketing(period, this.hass?.config?.time_zone);
+    if (zoned) {
+      return new Date(zoned.advance(date.getTime()));
+    }
     switch (period) {
       case "5minute":
         return addMinutes(date, 5);
@@ -6135,6 +6153,10 @@ export class EnergyCustomGraphCard extends LitElement {
   }
 
   private _alignBucketStart(start: number, period: StatisticsPeriod): Date {
+    const zoned = createZonedBucketing(period, this.hass?.config?.time_zone);
+    if (zoned) {
+      return new Date(zoned.align(start));
+    }
     const date = new Date(start);
 
     switch (period) {
