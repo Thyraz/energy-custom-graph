@@ -39,6 +39,7 @@ interface CardState {
   _getRoundedNow(period: string): Date;
   _resolvePeriod(): { start: Date; end?: Date } | undefined;
   _generateChart(): void;
+  _rebuildCalculatedSeries(statistics: Statistics, metadata: Record<string, never>, target: "main" | "compare"): void;
   _formatDateTime(date: Date, period?: StatisticsPeriod | "raw" | "disabled"): string;
 }
 
@@ -116,6 +117,9 @@ const generate = async (
       _statisticsPeriodCompare: "hour",
     });
   }
+  if (options.series?.some((series) => series.calculation)) {
+    state._rebuildCalculatedSeries(state._statistics, {}, "main");
+  }
   state._generateChart();
   return state;
 };
@@ -127,6 +131,38 @@ const numericValues = (series: SeriesOption[]): number[] =>
       return typeof value === "number" ? [value] : [];
     })
   );
+
+test("nested calculation group divides by its own result", async () => {
+  const data: Statistics = {
+    "sensor.a": [{ start: START, end: START + HOUR, change: 10 }, { start: START + HOUR, end: START + 2 * HOUR, change: 20 }, { start: START + 2 * HOUR, end: START + 3 * HOUR, change: 30 }],
+    "sensor.b": [{ start: START, end: START + HOUR, change: 2 }, { start: START + HOUR, end: START + 2 * HOUR, change: 4 }, { start: START + 2 * HOUR, end: START + 3 * HOUR, change: 5 }],
+    "sensor.c": [{ start: START, end: START + HOUR, change: 3 }, { start: START + HOUR, end: START + 2 * HOUR, change: 6 }, { start: START + 2 * HOUR, end: START + 3 * HOUR, change: 5 }],
+  };
+  const card = await generate([], {
+    data,
+    series: [
+      {
+        id: "main",
+        source: "calculation",
+        calculation: {
+          terms: [
+            { statistic_id: "sensor.a", operation: "add" },
+            {
+              operation: "divide",
+              calculation: {
+                terms: [
+                  { statistic_id: "sensor.b", operation: "add" },
+                  { statistic_id: "sensor.c", operation: "add" },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  assert.deepEqual(numericValues(card._chartData), [2, 2, 3]);
+});
 
 test("bar layout placeholders do not force a fitted Y axis to zero", async () => {
   const card = await generate([101, 105, 109]);

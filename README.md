@@ -405,6 +405,23 @@ Each term accepts the following options:
 | `add` | number | `0` | Apply an additive offset after multiplication. |
 | `clip_min` | number | – | Values will be set to this value if they are smaller. |
 | `clip_max` | number | – | Values will be set to this value if they are larger. |
+| `calculation` | object | – | Nested group: evaluates its own `terms` / `initial_value` and uses the result as this term's value. Its `multiply`, `add`, `clip_min`, `clip_max` apply to the group result. Do not combine with `statistic_id` or `constant`. |
+
+Groups can be nested to any depth. Operator precedence is not applied: terms are always processed left to right, so use a group to control order. Example for `A / (B + C)`:
+
+```yaml
+calculation:
+  terms:
+    - statistic_id: sensor.a
+      operation: add
+    - operation: divide
+      calculation:
+        terms:
+          - statistic_id: sensor.b
+            operation: add
+          - statistic_id: sensor.c
+            operation: add
+```
 
 #### Solar forecast series
 
