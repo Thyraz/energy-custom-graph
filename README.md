@@ -369,7 +369,25 @@ Supported units are `hour`, `day`, `week`, `month`, and `year`. `value` must be 
 
 For calculation series, `time_offset` applies to the whole calculation output. Individual calculation terms cannot have separate offsets.
 
-Series time offset only works with aggregated recorder statistics. It cannot be used with RAW history data. Forecast series are not supported.
+Series time offsets work with recorder statistics and RAW history, including entity attributes and calculations. Forecast series do not support offsets.
+
+For example, to show the previous hour's sensor readings at the corresponding time in the current hour, use a negative offset. This example tries hourly statistics first and falls back to RAW history for a sensor without statistics.
+
+```yaml
+timespan:
+  mode: relative
+  period: last_24_hours
+aggregation:
+  fallback: raw
+series:
+  - statistic_id: sensor.power
+    chart_type: line
+    time_offset:
+      value: -1
+      unit: hour
+```
+
+Use `aggregation.manual: raw` to request RAW history directly for a relative or fixed timespan. The recorder must retain history for the shifted timespan. Shifted RAW series keep the original spacing between changes within the hour. The card refreshes them separately from the live history stream.
 
 The Home Assistant energy date picker's compare feature is not supported for charts that configure a time offset and will be ignored.
 

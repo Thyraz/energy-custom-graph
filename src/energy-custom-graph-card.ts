@@ -136,18 +136,11 @@ interface NormalizedSeriesTimeOffset {
   unit: EnergyCustomGraphTimeOffsetUnit;
 }
 
-interface ShiftedStatisticSeriesRequest {
-  index: number;
-  statisticId: string;
-  statType: EnergyCustomGraphStatisticType;
-  offset: NormalizedSeriesTimeOffset;
-}
-
-interface ShiftedCalculationSeriesRequest {
+interface ShiftedSeriesRequest {
   index: number;
   series: EnergyCustomGraphSeriesConfig;
-  calculation: EnergyCustomGraphCalculationConfig;
-  offset: NormalizedSeriesTimeOffset;
+  inputs: { statisticId: string; statType: EnergyCustomGraphStatisticType }[];
+  calculation?: EnergyCustomGraphCalculationConfig;
 }
 
 interface ShiftedSeriesFetchGroup {
@@ -155,8 +148,7 @@ interface ShiftedSeriesFetchGroup {
   sourceStart: Date;
   sourceEnd?: Date;
   offset: NormalizedSeriesTimeOffset;
-  statisticSeries: ShiftedStatisticSeriesRequest[];
-  calculationSeries: ShiftedCalculationSeriesRequest[];
+  requests: ShiftedSeriesRequest[];
 }
 
 interface CalculationTimeContext {
@@ -284,6 +276,7 @@ export class EnergyCustomGraphCard extends LitElement {
   @state() private _forecastSeriesUnits: Map<string, string | null | undefined> = new Map();
   @state() private _forecastSeriesDataCompare: Map<string, StatisticValue[]> = new Map();
   @state() private _forecastSeriesUnitsCompare: Map<string, string | null | undefined> = new Map();
+  private _shiftedRawIndexes = new Set<number>();
   private _shiftedSeriesData: Map<number, StatisticValue[]> = new Map();
   private _shiftedSeriesMetadata: Map<number, StatisticsMetaData | undefined> = new Map();
   private _shiftedCalculatedSeriesData = new Map<string, StatisticValue[]>();
@@ -611,26 +604,12 @@ export class EnergyCustomGraphCard extends LitElement {
     }
   }
 
-  private _shiftTimestampByTimeOffset(
-    timestamp: number | undefined,
-    offset: NormalizedSeriesTimeOffset,
-    direction: 1 | -1
-  ): number | undefined {
-    if (timestamp === undefined) {
-      return undefined;
-    }
-    return this._shiftDateByTimeOffset(
-      new Date(timestamp),
-      offset,
-      direction
-    ).getTime();
-  }
-
   private _getShiftedStatisticId(index: number, statisticId: string): string {
     return `__time_offset_${index}__${statisticId}`;
   }
 
   private _clearShiftedSeriesData(): void {
+    this._shiftedRawIndexes.clear();
     this._shiftedSeriesData = new Map();
     this._shiftedSeriesMetadata = new Map();
     this._shiftedCalculatedSeriesData = new Map();
@@ -1897,11 +1876,11 @@ export class EnergyCustomGraphCard extends LitElement {
       this._periodStart,
       this._periodEnd
     );
-    const aggregation = aggregationPlan[0];
-
-    if (!aggregation || aggregation === "disabled") {
+    const primary = aggregationPlan[0];
+    if (!primary || primary === "disabled") {
       return;
     }
+    const aggregation = this._shiftedRawIndexes.size ? "raw" : primary;
 
     // Calculate next aligned refresh time with buffer delay
     const nextRefreshTime = this._getNextAlignedRefreshTime(aggregation);
@@ -1952,10 +1931,14 @@ export class EnergyCustomGraphCard extends LitElement {
 
       let shouldRefresh = isRollingWindow ? periodChanged : true;
 
-      const mainStreaming = aggregation === "raw" && this._hasActiveRawStream("main");
-      if (aggregation === "raw" && mainStreaming) {
+      if (aggregation === "raw" && this._hasActiveRawStream("main")) {
         if (periodChanged) {
           this._applyRollingWindowShift("main");
+        }
+        // The live stream only covers unshifted entities. Keep it subscribed
+        // while polling the separate source timespans.
+        if (shouldRefresh && this._hasSeriesTimeOffset()) {
+          void this._loadStatistics("main", "shifted");
         }
         shouldRefresh = false;
       }
@@ -1979,7 +1962,10 @@ export class EnergyCustomGraphCard extends LitElement {
     }, msUntilRefresh);
   }
 
-  private async _loadStatistics(key: FetchKey = "main"): Promise<void> {
+  private async _loadStatistics(
+    key: FetchKey = "main",
+    scope: "all" | "shifted" = "all"
+  ): Promise<void> {
     if (!this._config || !this.hass) {
       return;
     }
@@ -2161,6 +2147,14 @@ export class EnergyCustomGraphCard extends LitElement {
     let lastError: unknown;
 
     try {
+      if (scope === "shifted") {
+        await this._loadShiftedStatisticSeries(periodStart, periodEnd, requestDetails, key, fetchId);
+        if (fetchId === this._activeFetchCounters[key]) {
+          this._generateChart();
+        }
+        return;
+      }
+
       const metadata: Record<string, StatisticsMetaData> =
         this._buildAttributeMetadata(statisticIds);
       const metadataIds = splitDataKeys(statisticIds).statisticIds;
@@ -2406,6 +2400,13 @@ export class EnergyCustomGraphCard extends LitElement {
             if (fetchId !== this._activeFetchCounters[key]) {
               return;
             }
+            // With only offset series the main fetch never chose an interval.
+            if (
+              this._shiftedRawIndexes.size > 0 &&
+              this._shiftedRawIndexes.size === this._config.series.length
+            ) {
+              this._statisticsPeriod = "raw";
+            }
             await this._refreshForecastData();
             if (fetchId !== this._activeFetchCounters[key]) {
               return;
@@ -2495,8 +2496,7 @@ export class EnergyCustomGraphCard extends LitElement {
         sourceStart,
         sourceEnd,
         offset,
-        statisticSeries: [],
-        calculationSeries: [],
+        requests: [],
       };
       groups.set(key, group);
     }
@@ -2534,38 +2534,20 @@ export class EnergyCustomGraphCard extends LitElement {
     const groups = new Map<string, ShiftedSeriesFetchGroup>();
 
     this._config.series.forEach((series, index) => {
-      const statisticId = getDataKey(series.statistic_id, series.attribute);
-      const statisticOffset = this._getStatisticSeriesTimeOffset(series);
-      if (statisticOffset && statisticId) {
-        const group = this._getShiftedFetchGroup(
-          groups,
-          displayStart,
-          displayEnd,
-          statisticOffset
-        );
-        group.statisticSeries.push({
-          index,
-          statisticId,
-          statType: series.stat_type ?? EnergyCustomGraphCard.DEFAULT_STAT_TYPE,
-          offset: statisticOffset,
-        });
-      }
-
       const calculationOffset = this._getCalculationSeriesTimeOffset(series);
-      if (calculationOffset && series.calculation) {
-        const group = this._getShiftedFetchGroup(
-          groups,
-          displayStart,
-          displayEnd,
-          calculationOffset
-        );
-        group.calculationSeries.push({
-          index,
-          series,
-          calculation: series.calculation,
-          offset: calculationOffset,
-        });
+      const offset = calculationOffset ?? this._getStatisticSeriesTimeOffset(series);
+      if (!offset) {
+        return;
       }
+      const calculation = calculationOffset ? series.calculation : undefined;
+      const inputs = calculation
+        ? this._getCalculationTermStatisticRequests(series, calculation)
+        : [{
+            statisticId: getDataKey(series.statistic_id, series.attribute),
+            statType: series.stat_type ?? EnergyCustomGraphCard.DEFAULT_STAT_TYPE,
+          }];
+      const group = this._getShiftedFetchGroup(groups, displayStart, displayEnd, offset);
+      group.requests.push({ index, series, inputs, calculation });
     });
 
     return Array.from(groups.values());
@@ -2577,8 +2559,8 @@ export class EnergyCustomGraphCard extends LitElement {
   ): StatisticValue[] {
     return values.map((entry) => ({
       ...entry,
-      start: this._shiftTimestampByTimeOffset(entry.start, offset, -1),
-      end: this._shiftTimestampByTimeOffset(entry.end, offset, -1),
+      start: this._shiftDateByTimeOffset(new Date(entry.start), offset, -1).getTime(),
+      end: this._shiftDateByTimeOffset(new Date(entry.end), offset, -1).getTime(),
     }));
   }
 
@@ -2608,6 +2590,7 @@ export class EnergyCustomGraphCard extends LitElement {
       return;
     }
 
+    const rawIndexes = new Set<number>();
     const shiftedData = new Map<number, StatisticValue[]>();
     const shiftedMetadata = new Map<number, StatisticsMetaData | undefined>();
     const shiftedCalculatedData = new Map<string, StatisticValue[]>();
@@ -2616,17 +2599,9 @@ export class EnergyCustomGraphCard extends LitElement {
       ...(this._metadata ?? {}),
     };
     const allStatisticIds = Array.from(
-      new Set(
-        groups.flatMap((group) => [
-          ...group.statisticSeries.map((series) => series.statisticId),
-          ...group.calculationSeries.flatMap((request) =>
-            this._getCalculationTermStatisticRequests(
-              request.series,
-              request.calculation
-            ).map((term) => term.statisticId)
-          ),
-        ])
-      )
+      new Set(groups.flatMap((group) =>
+        group.requests.flatMap((request) => request.inputs.map((input) => input.statisticId))
+      ))
     );
 
     Object.assign(metadata, this._buildAttributeMetadata(allStatisticIds));
@@ -2664,100 +2639,34 @@ export class EnergyCustomGraphCard extends LitElement {
     }
 
     for (const group of groups) {
-      const statisticIds = Array.from(
-        new Set([
-          ...group.statisticSeries.map((series) => series.statisticId),
-          ...group.calculationSeries.flatMap((request) =>
-            this._getCalculationTermStatisticRequests(
-              request.series,
-              request.calculation
-            ).map((term) => term.statisticId)
-          ),
-        ])
-      );
-      const statTypes = Array.from(
-        new Set([
-          ...group.statisticSeries.map((series) => series.statType),
-          ...group.calculationSeries.flatMap((request) =>
-            this._getCalculationTermStatisticRequests(
-              request.series,
-              request.calculation
-            ).map((term) => term.statType)
-          ),
-        ])
-      );
-      const aggregationPlan = this._resolveAggregationPlan(
-        group.sourceStart,
-        group.sourceEnd
-      );
-      let resolvedAggregation: EnergyCustomGraphAggregationTarget | undefined;
-      let statistics: Statistics | undefined;
-
-      for (let idx = 0; idx < aggregationPlan.length; idx++) {
-        const aggregation = aggregationPlan[idx];
-        if (aggregation === "disabled") {
-          resolvedAggregation = aggregation;
+      const { sourceStart, sourceEnd, offset } = group;
+      const plan = this._resolveAggregationPlan(sourceStart, sourceEnd);
+      let pending = group.requests;
+      for (const aggregation of plan) {
+        if (!pending.length || aggregation === "disabled") {
           break;
         }
-        if (aggregation === "raw") {
-          this._log("warn", "Series time offset does not support raw aggregation yet", {
-            ...parentDetails,
-            shiftedGroup: group.key,
-            aggregation,
-          });
-          continue;
-        }
-
-        if (!statisticIds.length) {
-          statistics = {};
-          resolvedAggregation = aggregation;
-          break;
-        }
-
+        const inputs = pending.flatMap((request) => request.inputs);
+        const statisticIds = Array.from(new Set(inputs.map((input) => input.statisticId)));
+        const statTypes = Array.from(new Set(inputs.map((input) => input.statType)));
+        const details = {
+          ...parentDetails,
+          shiftedGroup: group.key,
+          sourceStart: sourceStart.toISOString(),
+          sourceEnd: sourceEnd?.toISOString() ?? null,
+          aggregation,
+        };
+        let statistics: Statistics = {};
         try {
-          const fetched = await this._fetchPeriodStatistics(
-            group.sourceStart,
-            group.sourceEnd,
-            statisticIds,
-            aggregation,
-            statTypes,
-            `fetchStatistics:timeOffset:${aggregation}`,
-            {
-              ...parentDetails,
-              shiftedGroup: group.key,
-              sourceStart: group.sourceStart.toISOString(),
-              sourceEnd: group.sourceEnd?.toISOString() ?? null,
-              aggregation,
-            }
-          );
-          if (!isCurrentFetch()) {
-            return;
-          }
-          if (this._statisticsHaveData(fetched, statisticIds)) {
-            statistics = fetched;
-            resolvedAggregation = aggregation;
-            if (idx > 0) {
-              this._log(
-                "warn",
-                `Shifted aggregation "${aggregationPlan[0]}" returned no data. Using fallback "${aggregation}".`,
-                {
-                  ...parentDetails,
-                  shiftedGroup: group.key,
-                  aggregation,
-                }
-              );
-            }
-            break;
-          }
-          if (idx < aggregationPlan.length - 1) {
-            this._log(
-              "warn",
-              `Shifted aggregation "${aggregation}" returned no data. Trying fallback "${aggregationPlan[idx + 1]}".`,
-              {
-                ...parentDetails,
-                shiftedGroup: group.key,
-                aggregation,
-              }
+          if (aggregation === "raw") {
+            const history = await this._fetchRawStatistics(sourceStart, sourceEnd, statisticIds, details);
+            statistics = this._trimStatisticsToRange(
+              history, sourceStart.getTime(), sourceEnd?.getTime() ?? null
+            );
+          } else if (statisticIds.length) {
+            statistics = await this._fetchPeriodStatistics(
+              sourceStart, sourceEnd, statisticIds, aggregation, statTypes,
+              `fetchStatistics:timeOffset:${aggregation}`, details
             );
           }
         } catch (error) {
@@ -2765,59 +2674,51 @@ export class EnergyCustomGraphCard extends LitElement {
             return;
           }
           this._log("error", `Failed to load shifted statistics for aggregation "${aggregation}"`, {
-            ...parentDetails,
-            shiftedGroup: group.key,
-            aggregation,
+            ...details,
             error: error instanceof Error ? error.message : error,
           });
+          continue;
         }
-      }
-
-      if (!statistics || resolvedAggregation === "disabled") {
-        continue;
-      }
-
-      group.statisticSeries.forEach((series) => {
-        const values = statistics?.[series.statisticId];
-        if (!values?.length) {
+        if (!isCurrentFetch()) {
           return;
         }
-        shiftedData.set(
-          series.index,
-          this._transformShiftedStatisticValues(values, series.offset)
-        );
-        shiftedMetadata.set(series.index, metadata[series.statisticId]);
-      });
 
-      group.calculationSeries.forEach((request) => {
-        const result = this._evaluateCalculationSeries(
-          request.series,
-          request.calculation,
-          statistics ?? {},
-          metadata,
-          request.index,
-          "main",
-          {
-            start: group.sourceStart,
-            end: group.sourceEnd,
-            period: resolvedAggregation,
+        // Batch by offset, but choose the fallback per series. All terms of a
+        // calculation must come from the same interval, including RAW.
+        const missing: ShiftedSeriesRequest[] = [];
+        for (const request of pending) {
+          const { index, series, calculation, inputs } = request;
+          if (inputs.some(({ statisticId }) => !statistics[statisticId]?.length)) {
+            missing.push(request);
+            continue;
           }
-        );
-        if (!result?.values.length) {
-          return;
+          if (aggregation === "raw") {
+            rawIndexes.add(index);
+          }
+          if (calculation) {
+            const result = this._evaluateCalculationSeries(
+              series, calculation, statistics, metadata, index, "main",
+              { start: sourceStart, end: sourceEnd, period: aggregation }
+            );
+            if (result?.values.length) {
+              const key = this._getCalculationKey(index);
+              shiftedCalculatedData.set(key, this._transformShiftedStatisticValues(result.values, offset));
+              shiftedCalculatedUnits.set(key, result.unit);
+            }
+          } else {
+            const { statisticId } = inputs[0];
+            shiftedData.set(index, this._transformShiftedStatisticValues(statistics[statisticId], offset));
+            shiftedMetadata.set(index, metadata[statisticId]);
+          }
         }
-        const key = this._getCalculationKey(request.index);
-        shiftedCalculatedData.set(
-          key,
-          this._transformShiftedStatisticValues(result.values, request.offset)
-        );
-        shiftedCalculatedUnits.set(key, result.unit);
-      });
+        pending = missing;
+      }
     }
 
     if (!isCurrentFetch()) {
       return;
     }
+    this._shiftedRawIndexes = rawIndexes;
     this._shiftedSeriesData = shiftedData;
     this._shiftedSeriesMetadata = shiftedMetadata;
     this._shiftedCalculatedSeriesData = shiftedCalculatedData;
@@ -3588,20 +3489,13 @@ export class EnergyCustomGraphCard extends LitElement {
   }
 
   private _shouldUseRawStream(target: "main" | "compare"): boolean {
-    if (target === "compare") {
-      return false;
-    }
-    if (!this._isPageVisible || !this.hass) {
-      return false;
-    }
-    const aggregation =
-      target === "compare" ? this._statisticsPeriodCompare : this._statisticsPeriod;
-    if (aggregation !== "raw") {
-      return false;
-    }
-    const statisticIds =
-      target === "compare" ? this._lastStatisticIdsCompare : this._lastStatisticIds;
-    return Array.isArray(statisticIds) && statisticIds.length > 0;
+    return (
+      target === "main" &&
+      this._isPageVisible &&
+      !!this.hass &&
+      this._statisticsPeriod === "raw" &&
+      !!this._lastStatisticIds?.length
+    );
   }
 
   private _getCalculationKey(index: number): string {
@@ -3887,8 +3781,9 @@ export class EnergyCustomGraphCard extends LitElement {
 
       const numericTotal =
         valid && Number.isFinite(total) ? total : null;
-      const pointStart = start ?? timestamp;
-      const pointEnd = end ?? timestamp;
+      // A carried-forward RAW term may be older than the change being evaluated.
+      const pointStart = context.period === "raw" ? timestamp : start ?? timestamp;
+      const pointEnd = context.period === "raw" ? timestamp : end ?? timestamp;
 
       values.push({
         start: pointStart,
@@ -4766,8 +4661,11 @@ export class EnergyCustomGraphCard extends LitElement {
       this._statisticsPeriod
     );
 
+    const shiftedRaw = new Set(
+      mainSeriesInputs.configSeries.filter((_, index) => this._shiftedRawIndexes.has(index))
+    );
     if (bucketSequence?.length) {
-      this._normalizeLineSeries(combinedSeries, bucketSequence);
+      this._normalizeLineSeries(combinedSeries, bucketSequence, shiftedRaw);
     }
 
     const extendMainToNow = this._statisticsPeriod === "raw";
@@ -4777,12 +4675,13 @@ export class EnergyCustomGraphCard extends LitElement {
       combinedSeriesById,
       displayEnd,
       extendMainToNow,
-      extendCompareToNow
+      extendCompareToNow,
+      shiftedRaw
     );
 
     const valueLabelColor =
       computedStyle.getPropertyValue("--primary-text-color").trim() || "#000";
-    this._applyBarStyling(combinedSeries, bucketSequence, valueLabelColor);
+    this._applyBarStyling(combinedSeries, shiftedRaw, bucketSequence, valueLabelColor);
 
     if (!combinedSeries.length) {
       this._chartData = [];
@@ -4812,10 +4711,12 @@ export class EnergyCustomGraphCard extends LitElement {
 
     const legendOption = this._buildLegendOption(legend, legendSecondaryIds);
 
+    // A shifted RAW series may have points after the final month/year boundary.
+    const hasPlottedRaw = Array.from(shiftedRaw).some((series) => series.show_in_chart !== false);
     const axisMax = this._computeXAxisMax(
       this._periodStart,
       this._periodEnd,
-      this._statisticsPeriod,
+      hasPlottedRaw ? "raw" : this._statisticsPeriod,
       bucketSequence,
       this._statisticsRange.end
     );
@@ -5091,19 +4992,20 @@ export class EnergyCustomGraphCard extends LitElement {
 
   private _normalizeLineSeries(
     series: SeriesOption[],
-    buckets: number[]
+    buckets: number[],
+    shiftedRaw: Set<EnergyCustomGraphSeriesConfig>
   ): void {
     if (!buckets.length) {
       return;
     }
 
-    const isForecastSeries = (serieId?: string): boolean => {
+    const usesOwnTimestamps = (serieId?: string): boolean => {
       if (!serieId) {
         return false;
       }
       const config = this._seriesConfigById.get(serieId);
       if (config) {
-        return this._seriesUsesForecast(config);
+        return shiftedRaw.has(config) || this._seriesUsesForecast(config);
       }
       if (serieId.endsWith("--compare")) {
         const baseId = serieId.replace(/--compare$/, "");
@@ -5119,7 +5021,7 @@ export class EnergyCustomGraphCard extends LitElement {
       }
 
       const serieId = typeof serie.id === "string" ? serie.id : undefined;
-      if (isForecastSeries(serieId)) {
+      if (usesOwnTimestamps(serieId)) {
         return;
       }
 
@@ -5174,9 +5076,10 @@ export class EnergyCustomGraphCard extends LitElement {
     seriesConfigById: Map<string, EnergyCustomGraphSeriesConfig>,
     displayEnd: number | null,
     extendMain: boolean,
-    extendCompare: boolean
+    extendCompare: boolean,
+    shiftedRaw: Set<EnergyCustomGraphSeriesConfig>
   ): void {
-    const now = Date.now();
+    const sourceNow = Date.now();
 
     series.forEach((serie) => {
       if (serie.type !== "line" || !Array.isArray(serie.data) || !serie.data.length) {
@@ -5187,6 +5090,11 @@ export class EnergyCustomGraphCard extends LitElement {
       const config = serieId ? seriesConfigById.get(serieId) : undefined;
       const chartType = config?.chart_type ?? this._inferChartTypeFromSeriesId(serieId);
       const isCompare = !!serieId && serieId.endsWith("--compare");
+
+      const offset = config && shiftedRaw.has(config) ? this._getSeriesTimeOffset(config) : undefined;
+      const now = offset
+        ? this._shiftDateByTimeOffset(new Date(sourceNow), offset, -1).getTime()
+        : sourceNow;
 
       const tuples = this._castSeriesDataPoints(serie.data as unknown[]);
       if (!tuples) {
@@ -5215,8 +5123,7 @@ export class EnergyCustomGraphCard extends LitElement {
         return;
       }
 
-      const shouldExtend =
-        (isCompare && extendCompare) || (!isCompare && extendMain);
+      const shouldExtend = isCompare ? extendCompare : extendMain || !!offset;
       if (!shouldExtend) {
         return;
       }
@@ -5602,6 +5509,7 @@ export class EnergyCustomGraphCard extends LitElement {
 
   private _applyBarStyling(
     series: SeriesOption[],
+    shiftedRaw: Set<EnergyCustomGraphSeriesConfig>,
     predefinedBuckets?: number[],
     valueLabelColor = "#000"
   ): void {
@@ -5665,21 +5573,15 @@ export class EnergyCustomGraphCard extends LitElement {
 
     const buckets = Array.from(bucketSet).sort((a, b) => a - b);
     const rightAlignEnabled = this._shouldApplyBarAlignment();
-    const barAlignmentOffsetMs = rightAlignEnabled
-      ? this._resolveBarAlignmentOffsetMs()
-      : 0;
-    const alignBarTuple = (tuple: any[] | undefined) => {
-      if (!Array.isArray(tuple) || barAlignmentOffsetMs <= 0) {
-        return tuple;
-      }
-      const timestamp = Number(tuple[0]);
-      if (!Number.isFinite(timestamp)) {
-        return tuple;
-      }
-      return [timestamp + barAlignmentOffsetMs, tuple[1]];
-    };
-
     barSeries.forEach((serie) => {
+      const config = this._seriesConfigById.get(serie.id ?? "");
+      const align = rightAlignEnabled && !(config && shiftedRaw.has(config));
+      const alignBarTuple = (tuple: any[]) => {
+        if (!align || !Number.isFinite(Number(tuple[0]))) {
+          return tuple;
+        }
+        return [Number(tuple[0]) + this._resolveBarAlignmentOffsetMs(), tuple[1]];
+      };
       const baseItemStyle = {
         ...(serie.itemStyle ?? {}),
       } as Record<string, any>;
