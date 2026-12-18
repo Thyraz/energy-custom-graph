@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attributeHistoryToStatistics, createZonedBucketing } from "../src/data/attributes";
+import { attributeHistoryToStatistics } from "../src/data/attributes";
+import { createZonedBucketing } from "../src/data/bucketing";
 
 const dayBounds = (timeZone: string, at: string) => {
   const bucketing = createZonedBucketing("day", timeZone)!;

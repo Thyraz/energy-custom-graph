@@ -49,14 +49,16 @@ import {
   attributeHistoryToStatistics,
   buildAttributeMetadata,
   buildAttributeStreamParams,
-  buildZonedBucketSequence,
-  createZonedBucketing,
-  createZonedCompareTransform,
   fetchAttributeHistoryStates,
   getAttributeEntityIds,
   getDataKey,
   splitDataKeys,
 } from "./data/attributes";
+import {
+  buildZonedBucketSequence,
+  createZonedBucketing,
+  createZonedCompareTransform,
+} from "./data/bucketing";
 import {
   fetchEnergyPreferences,
   fetchEnergySolarForecasts,

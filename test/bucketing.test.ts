@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createZonedCompareTransform } from "../src/data/attributes";
+import { createZonedCompareTransform } from "../src/data/bucketing";
 
 test("compare dates round trip across the end of summer time", () => {
   const from = Date.parse("2026-10-19T22:00Z");

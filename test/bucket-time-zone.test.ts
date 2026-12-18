@@ -93,7 +93,7 @@ test("hourly buckets stay on the UTC hour", async () => {
 
 // The day stepping shortcut must give exactly what stepping with the exact calculation gives.
 test("fast day bucket stepping matches exact stepping in zones with unusual DST", async () => {
-  const { buildZonedBucketSequence, createZonedBucketing } = await import("../src/data/attributes");
+  const { buildZonedBucketSequence, createZonedBucketing } = await import("../src/data/bucketing");
   const start = Date.UTC(1969, 11, 31, 12);
   const end = Date.UTC(2027, 0, 1);
   for (const zone of [
