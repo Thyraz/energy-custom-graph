@@ -47,8 +47,18 @@ export interface BuiltSeriesResult {
   seriesById: Map<string, EnergyCustomGraphSeriesConfig>;
   indicatorColorBySeries: Map<string, string>;
   resolvedSeriesById: Map<string, ResolvedSeriesData>;
+  tooltipOnly: TooltipOnlySeries[];
   colorThresholdsBySeries: Map<string, ResolvedColorThresholds>;
   visualMapPiecesBySeries: Map<string, ColorThresholdPiece[]>;
+}
+
+export interface TooltipOnlySeries {
+  name: string;
+  unit?: string | null;
+  color: string;
+  compareColor?: string;
+  thresholds?: ResolvedColorThresholds;
+  values: Map<number, number | null>;
 }
 
 export interface ResolvedColorThresholds {
@@ -106,7 +116,7 @@ const buildStackedLineZByIndex = (
   configSeries.forEach((seriesConfig, index) => {
     const chartType = seriesConfig.chart_type ?? "bar";
     const stack = seriesConfig.stack?.trim();
-    if ((chartType !== "line" && chartType !== "step") || !stack) {
+    if (seriesConfig.show_in_chart === false || (chartType !== "line" && chartType !== "step") || !stack) {
       return;
     }
 
@@ -405,6 +415,11 @@ export const buildSeries = ({
   const seriesById = new Map<string, EnergyCustomGraphSeriesConfig>();
   const indicatorColorBySeries = new Map<string, string>();
   const resolvedSeriesById = new Map<string, ResolvedSeriesData>();
+  const tooltipOnly: TooltipOnlySeries[] = [];
+  // Keep the axis trigger on plotted series even if the formatter hides their rows.
+  const hasTooltipOnly = configSeries.some(
+    (series) => series.show_in_chart === false && series.show_in_tooltip === true
+  );
   const legendSecondaryIds = new Map<string, string[]>();
   const colorThresholdsBySeries = new Map<string, ResolvedColorThresholds>();
   const visualMapPiecesBySeries = new Map<string, ColorThresholdPiece[]>();
@@ -620,7 +635,25 @@ export const buildSeries = ({
       unit,
     });
 
+    const colorThresholds = resolveColorThresholds(
+      seriesConfig.color_thresholds,
+      colorValue,
+      computedStyle
+    );
     if (seriesConfig.show_in_chart === false) {
+      // Only explicit opt-in should expose a series used by a header metric.
+      if (seriesConfig.show_in_tooltip === true) {
+        tooltipOnly.push({
+          name,
+          unit,
+          color: tooltipIndicatorColor,
+          compareColor: seriesConfig.compare_color?.trim()
+            ? resolveColorToken(seriesConfig.compare_color, computedStyle)
+            : undefined,
+          thresholds: colorThresholds,
+          values: new Map(dataPoints),
+        });
+      }
       return;
     }
 
@@ -628,11 +661,6 @@ export const buildSeries = ({
     seriesById.set(id, seriesConfig);
     indicatorColorBySeries.set(id, tooltipIndicatorColor);
 
-    const colorThresholds = resolveColorThresholds(
-      seriesConfig.color_thresholds,
-      colorValue,
-      computedStyle
-    );
     if (colorThresholds) {
       colorThresholdsBySeries.set(id, colorThresholds);
     }
@@ -700,7 +728,7 @@ export const buildSeries = ({
         itemStyle: { ...lineItemStyle },
         color: lineColor,
       };
-      if (seriesConfig.show_in_tooltip === false) {
+      if (seriesConfig.show_in_tooltip === false && !hasTooltipOnly) {
         lineSeries.tooltip = {
           ...(lineSeries.tooltip ?? {}),
           show: false,
@@ -821,7 +849,7 @@ export const buildSeries = ({
         color: fillColor,
         barMaxWidth: BAR_MAX_WIDTH,
       };
-      if (seriesConfig.show_in_tooltip === false) {
+      if (seriesConfig.show_in_tooltip === false && !hasTooltipOnly) {
         barSeries.tooltip = {
           ...(barSeries.tooltip ?? {}),
           show: false,
@@ -1047,6 +1075,7 @@ export const buildSeries = ({
     seriesById,
     indicatorColorBySeries,
     resolvedSeriesById,
+    tooltipOnly,
     colorThresholdsBySeries,
     visualMapPiecesBySeries,
   };

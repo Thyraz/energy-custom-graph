@@ -13,7 +13,7 @@ The graph area that displays configured series across the selected period.
 _Avoid_: Plot
 
 **Series**:
-A configured data stream drawn in the chart and represented in the legend and tooltip.
+A configured data stream that can be plotted, shown in a tooltip, or used by a header metric.
 _Avoid_: Dataset
 
 **Series source**:
@@ -155,6 +155,9 @@ _Avoid_: Hint type, tooltip severity
 **Tooltip**:
 The hover or click detail panel that shows chart values at a selected point in time.
 _Avoid_: Popup, hover label
+
+**Tooltip-only series**:
+A series with `show_in_chart: false` and explicit `show_in_tooltip: true`. It contributes matching values to the tooltip without participating in the plot, legend, axis limits, or tooltip stack totals.
 
 **Value label**:
 A static value drawn directly on or near a chart data point.

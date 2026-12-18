@@ -2391,10 +2391,10 @@ export class EnergyCustomGraphCardEditor
   }
 
   private _formatSeriesVisibilitySummary(series: EnergyCustomGraphSeriesConfig): string {
-    const hidden: string[] = [];
     if (series.show_in_chart === false) {
-      hidden.push("Chart");
+      return series.show_in_tooltip === true ? "Tooltip only" : "Hidden from chart and tooltip";
     }
+    const hidden: string[] = [];
     if (series.show_in_legend === false) {
       hidden.push("Legend");
     }
@@ -3471,6 +3471,7 @@ export class EnergyCustomGraphCardEditor
     series: EnergyCustomGraphSeriesConfig,
     index: number
   ) {
+    const showChart = series.show_in_chart !== false;
     const chartType = series.chart_type ?? "bar";
     const showValueLabels = chartType === "bar" && series.show_value_labels === true;
     return html`
@@ -3478,25 +3479,27 @@ export class EnergyCustomGraphCardEditor
         <div class="toggle-grid" role="group" aria-label="Series visibility">
           ${this._renderCompactToggle(
             "Chart",
-            series.show_in_chart !== false,
+            showChart,
             (value) => this._updateSeries(index, "show_in_chart", value)
           )}
           ${this._renderCompactToggle(
             "Legend",
-            series.show_in_legend !== false,
-            (value) => this._updateSeries(index, "show_in_legend", value)
+            showChart && series.show_in_legend !== false,
+            (value) => this._updateSeries(index, "show_in_legend", value),
+            !showChart
           )}
           ${this._renderCompactToggle(
             "Tooltip",
-            series.show_in_tooltip !== false,
+            series.show_in_tooltip ?? showChart,
             (value) => this._updateSeries(index, "show_in_tooltip", value)
           )}
           ${this._renderCompactToggle(
             "Hidden by default",
-            series.hidden_by_default === true,
-            (value) => this._updateSeries(index, "hidden_by_default", value)
+            showChart && series.hidden_by_default === true,
+            (value) => this._updateSeries(index, "hidden_by_default", value),
+            !showChart
           )}
-          ${chartType === "bar"
+          ${showChart && chartType === "bar"
             ? html`
                 <div class="toggle-with-hint">
                   ${this._renderCompactToggle(
@@ -3511,15 +3514,19 @@ export class EnergyCustomGraphCardEditor
               `
             : nothing}
         </div>
-        ${this._renderTextInput({
-          label: "Legend group",
-          helper: "Series with the same group share one legend toggle.",
-          value: series.legend_group ?? "",
-          onInput: (value) => {
-            const trimmed = value.trim();
-            this._updateSeries(index, "legend_group", trimmed || undefined);
-          },
-        })}
+        ${showChart
+          ? this._renderTextInput({
+              label: "Legend group",
+              helper: "Series with the same group share one legend toggle.",
+              value: series.legend_group ?? "",
+              onInput: (value) => {
+                const trimmed = value.trim();
+                this._updateSeries(index, "legend_group", trimmed || undefined);
+              },
+            })
+          : html`<p class="hint">
+              Enable Tooltip to show values alongside plotted series without changing the Y axis.
+            </p>`}
       </div>
     `;
   }
@@ -3855,7 +3862,7 @@ export class EnergyCustomGraphCardEditor
           )}
           ${this._renderCompactToggle(
             "Show in tooltip",
-            series.show_in_tooltip !== false,
+            series.show_in_tooltip ?? (series.show_in_chart !== false),
             (value) => this._updateSeries(index, "show_in_tooltip", value)
           )}
           ${isBar

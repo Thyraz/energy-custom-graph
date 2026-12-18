@@ -209,6 +209,93 @@ const chartSeries = (
   options: Partial<EnergyCustomGraphSeriesConfig> = {}
 ): EnergyCustomGraphSeriesConfig => ({ id, name: id, statistic_id: "sensor.test", chart_type, ...options });
 
+// Exercise the actual axis formatter with the data passed to ECharts.
+const tooltipText = (card: CardState, index = 0): string => {
+  Object.assign(document, {
+    createElement: () => ({
+      style: {},
+      textContent: "",
+      appendChild(child: { textContent: string }) {
+        this.textContent += child.textContent;
+      },
+    }),
+    createTextNode: (textContent: string) => ({ textContent }),
+  });
+  const params = card._chartData.filter((series) => !series.silent).map((series) => {
+    const data = series.data![index];
+    return {
+      seriesId: series.id,
+      seriesName: series.name,
+      data,
+      value: Array.isArray(data) ? data : data.value,
+    };
+  });
+  const result = card._chartOptions!.tooltip!.formatter!(params);
+  return typeof result === "string" ? result : result?.textContent ?? "";
+};
+
+test("tooltip-only values use their own unit without affecting chart, legend or scale", async () => {
+  const card = await generate([], {
+    axis: { center_zero: true, unit: "°C" },
+    series: [
+      chartSeries("Temperature", "line"),
+      chartSeries("Cost", "line", {
+        statistic_id: "sensor.cost", multiply: 2, show_in_chart: false, show_in_tooltip: true,
+      }),
+      chartSeries("Header", "line", { show_in_chart: false }),
+    ],
+    data: { ...statistics([20, 22, 21]), "sensor.cost": statistics([60, 0, undefined])["sensor.test"] },
+  });
+  card._config.show_tooltip = true;
+  Object.assign(card._metadata, { "sensor.cost": { statistics_unit_of_measurement: "EUR" } });
+  card._generateChart();
+
+  assert.deepEqual(card._chartData.map((item) => item.id), ["Temperature"]);
+  assert.deepEqual(card._chartOptions!.legend!.data!.map((item) => item.id), ["Temperature"]);
+  const axes = card._chartOptions!.yAxis;
+  assert.ok(Array.isArray(axes));
+  assert.equal(axes[0].max, 25);
+  assert.match(tooltipText(card), /Temperature: 20 °C.*Cost: 120 EUR/);
+  assert.doesNotMatch(tooltipText(card), /Header/);
+  assert.match(tooltipText(card, 1), /Cost: 0 EUR/);
+  assert.doesNotMatch(tooltipText(card, 2), /Cost/);
+});
+
+test("tooltip-only series use original timestamps for aligned bars and compare values", async () => {
+  const card = await generate([10, 11, 12], {
+    compare: [20, 21, 22],
+    series: [
+      chartSeries("Charge", "bar", { stack: "Battery" }),
+      chartSeries("Stored", "bar", {
+        show_in_chart: false, show_in_tooltip: true, stack: "Battery", multiply: 0.5,
+      }),
+    ],
+  });
+  Object.assign(card._config, { show_tooltip: true, bar_alignment: "right", show_stack_sums: true });
+  card._generateChart();
+
+  const text = tooltipText(card, 2);
+  assert.match(text, /Charge: 12.*Stored: 6.*Charge \(Compare\): 22.*Stored \(Compare\): 11/);
+  assert.doesNotMatch(text, /Total Battery/);
+});
+
+test("a plotted series can trigger tooltip-only rows without showing its own value", async () => {
+  const card = await generate([3, 5, 6], {
+    series: [
+      chartSeries("Chart", "line", { show_in_tooltip: false }),
+      chartSeries("Extra", "line", { show_in_chart: false, show_in_tooltip: true, y_axis: "right" }),
+      chartSeries("Hidden", "line", { show_in_chart: false, show_in_tooltip: false }),
+    ],
+  });
+  card._config.show_tooltip = true;
+  card._generateChart();
+  const axes = card._chartOptions!.yAxis;
+  assert.ok(Array.isArray(axes) && axes.length === 1);
+  assert.notEqual((card._chartData[0].tooltip as { show?: boolean })?.show, false);
+  assert.match(tooltipText(card), /Extra: 3/);
+  assert.doesNotMatch(tooltipText(card), /Chart|Hidden/);
+});
+
 test("mixed bars, lines, and steps follow editor draw order on both Y axes", async () => {
   const series = [
     ...["solar", "grid", "battery"].map((id) => chartSeries(id, "bar", { stack: "energy" })),

@@ -97,6 +97,7 @@ import {
   type ColorThresholdPiece,
   type ResolvedColorThresholds,
   type ResolvedSeriesData,
+  type TooltipOnlySeries,
 } from "./chart/series-builder";
 import type {
   SeriesOption,
@@ -4496,6 +4497,7 @@ export class EnergyCustomGraphCard extends LitElement {
       seriesById,
       indicatorColorBySeries,
       resolvedSeriesById,
+      tooltipOnly,
       colorThresholdsBySeries,
       visualMapPiecesBySeries,
     } = buildSeries({
@@ -4602,6 +4604,7 @@ export class EnergyCustomGraphCard extends LitElement {
     });
 
     let compareSeries: SeriesOption[] = [];
+    let compareTooltipOnly: TooltipOnlySeries[] = [];
     const hasCompareData =
       this._comparePeriodStart &&
       this._statisticsCompare &&
@@ -4626,6 +4629,7 @@ export class EnergyCustomGraphCard extends LitElement {
         skipForecastSeries: this._statisticsPeriodCompare === "year",
       });
 
+      compareTooltipOnly = compareResult.tooltipOnly;
       const transformTimestamp = this._createCompareTransform();
 
       const mapEntry = (entry: any): any => {
@@ -4863,7 +4867,7 @@ export class EnergyCustomGraphCard extends LitElement {
         showContent: showTooltip,
         appendTo: document.body,
         formatter: showTooltip
-          ? (params: unknown) => this._renderTooltip(params)
+          ? (params: unknown) => this._renderTooltip(params, tooltipOnly, compareTooltipOnly)
           : undefined,
         axisPointer: {
           type: showXAxisPointer && showYAxisPointer
@@ -6998,7 +7002,11 @@ export class EnergyCustomGraphCard extends LitElement {
     this._log("warn", message, details);
   }
 
-  private _renderTooltip(params: unknown): HTMLElement | null {
+  private _renderTooltip(
+    params: unknown,
+    tooltipOnly: TooltipOnlySeries[],
+    compareTooltipOnly: TooltipOnlySeries[]
+  ): HTMLElement | null {
     if (!Array.isArray(params) || !params.length) {
       return null;
     }
@@ -7092,6 +7100,18 @@ export class EnergyCustomGraphCard extends LitElement {
       },
     };
 
+    const appendValue = (
+      group: "main" | "compare",
+      name: string,
+      value: number,
+      unit?: string | null,
+      color?: string
+    ) => {
+      const formatted = this._formatNumber(value, { maximumFractionDigits: precision });
+      const suffix = unit && this._config?.show_unit !== false ? ` ${unit}` : "";
+      groupData[group].lines.push({ color, text: `${name}: ${formatted}${suffix}` });
+    };
+
     let firstMainBucket: number | undefined;
     let firstCompareBucket: number | undefined;
     let firstCompareOriginal: number | undefined;
@@ -7148,14 +7168,7 @@ export class EnergyCustomGraphCard extends LitElement {
         firstMainBucket = bucket;
       }
 
-      const unit =
-        this._config?.show_unit === false
-          ? undefined
-          : this._unitsBySeries.get(seriesKey);
-      const formattedValue = this._formatNumber(value, {
-        maximumFractionDigits: precision,
-      });
-      const unitLabel = unit ? ` ${unit}` : "";
+      const unit = this._unitsBySeries.get(seriesKey);
       const colorThresholds = this._colorThresholdsBySeries.get(seriesKey);
       const markerColor =
         (colorThresholds
@@ -7163,10 +7176,7 @@ export class EnergyCustomGraphCard extends LitElement {
           : undefined) ??
         this._indicatorColorBySeries.get(seriesKey) ??
         (typeof item.color === "string" ? item.color : undefined);
-      groupData[groupKey].lines.push({
-        color: markerColor,
-        text: `${seriesName}: ${formattedValue}${unitLabel}`,
-      });
+      appendValue(groupKey, seriesName, value, unit, markerColor);
 
       if (includeStackSums) {
         const stackName = seriesConfig?.stack?.trim();
@@ -7221,19 +7231,43 @@ export class EnergyCustomGraphCard extends LitElement {
       });
     }
 
-    if (firstCompareBucket !== undefined) {
+    const appendTooltipOnly = (group: "main" | "compare", timestamp: number) => {
+      const compare = group === "compare";
+      for (const series of compare ? compareTooltipOnly : tooltipOnly) {
+        const value = series.values.get(timestamp);
+        if (value == null || !Number.isFinite(value)) {
+          continue;
+        }
+        const color = (compare ? series.compareColor : undefined) ??
+          (series.thresholds ? resolveThresholdColor(series.thresholds, value) : series.color);
+        const name = compare ? `${series.name} (Compare)` : series.name;
+        appendValue(group, name, value, series.unit, color);
+      }
+    };
+
+    // A series excluded from the tooltip can still supply the hovered bucket.
+    const headerBucket = firstMainBucket ?? firstCompareBucket ?? extractTuple(items[0])?.bucket;
+    if (headerBucket === undefined) {
+      return null;
+    }
+    appendTooltipOnly("main", headerBucket);
+    if (firstCompareBucket !== undefined || compareTooltipOnly.length) {
       const compareTimestamp =
         firstCompareOriginal ??
-        this._createCompareTransform(true)?.(firstCompareBucket);
+        this._createCompareTransform(true)?.(firstCompareBucket ?? headerBucket);
       const compareDate = toDate(compareTimestamp);
       if (compareDate) {
-        groupData.compare.header = this._formatDateTime(compareDate, this._statisticsPeriodCompare);
+        appendTooltipOnly("compare", compareDate.getTime());
+        if (groupData.compare.lines.length) {
+          groupData.compare.header = this._formatDateTime(compareDate, this._statisticsPeriodCompare);
+        }
       }
     }
+    if (!groupData.main.lines.length && !groupData.compare.lines.length) {
+      return null;
+    }
 
-    const headerBucket = firstMainBucket ?? firstCompareBucket;
-    const headerDate =
-      headerBucket !== undefined ? toDate(headerBucket) : undefined;
+    const headerDate = toDate(headerBucket);
     const globalHeader = headerDate
       ? this._formatDateTime(headerDate, this._statisticsPeriod)
       : undefined;

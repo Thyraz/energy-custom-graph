@@ -274,12 +274,12 @@ Metric sources and calculation terms support `multiply`, `add`, `clip_min`, and 
 | `chart_type` | `"bar"`, `"line"`, `"step"` | `"bar"` | Chart type. |
 | `stack` | string | – | Stack key for combining series. Series with identical keys will get stacked on top of each other. |
 | `y_axis` | `"left"`, `"right"` | `"left"` | Axis assignment. |
-| `show_in_legend` | boolean | `true` | Whether to display this series in the legend. If `false`, the series remains visible in the chart but has no legend entry. |
+| `show_in_legend` | boolean | `true` | Show a legend entry for a plotted series. Turning this off keeps the series visible in the chart. |
 | `legend_group` | string | – | Optional label shared by series with the same value. They use one legend toggle and are shown or hidden together. |
-| `show_in_tooltip` | boolean | `true` | Controls whether the series appears in the tooltip. Set to `false` to keep the graph visible while hiding numbers from the hover tooltip. |
+| `show_in_tooltip` | boolean | Same as `show_in_chart` | Show this series in the tooltip. Set explicitly to `true` for a tooltip-only series when `show_in_chart` is `false`. |
 | `show_value_labels` | boolean | `false` | For unstacked bar charts only: show static value labels at the outer end of each non-zero bar. Ignored for stacked bars. |
 | `value_label_precision` | number | `0` | Decimal places for value labels. Units are not shown in value labels. |
-| `show_in_chart` | boolean | `true` | When `false`, the series is loaded and can be used by header metrics, but is not rendered in the chart, legend, tooltip, or axis calculation. |
+| `show_in_chart` | boolean | `true` | When `false`, the series remains available to header metrics and is excluded from the chart, legend, and axis calculations. The tooltip is off by default for these series. |
 | `hidden_by_default` | boolean | `false` | Whether the series is initially hidden when the chart loads. The series can still be toggled via the legend. |
 | `color` | string | next in palette | Specific color (supports `#rrggbb`, `rgb()` or CSS variables). |
 | `compare_color` | string | inherit | Optional color for compare series. Defaults to the base series color with reduced opacity. |
@@ -297,6 +297,25 @@ Metric sources and calculation terms support `multiply`, `add`, `clip_min`, and 
 | `clip_min` | number | – | Values will be set to this value if they are smaller. |
 | `clip_max` | number | – | Values will be set to this value if they are larger. |
 | `pv_production_entity` | string | – | (Forecast only) Sensor entity you configured as PV production in the Energy dashboard. Leave unset to sum all configured forecasts. |
+
+#### Tooltip-only series
+
+To plot battery charge as a percentage and show the stored energy in kWh alongside it on hover, turn off **Chart** and then turn on **Tooltip** for the energy series under **Visibility**.
+
+```yaml
+series:
+  - statistic_id: sensor.battery_charge
+    name: Charge
+    stat_type: mean
+    chart_type: line
+  - statistic_id: sensor.battery_energy
+    name: Stored energy
+    stat_type: mean
+    show_in_chart: false
+    show_in_tooltip: true
+```
+
+The tooltip adds the value at the hovered timestamp using the series' own unit. Missing values are skipped. Tooltip-only series have no legend entry and do not affect axis limits or tooltip stack totals. At least one plotted series is needed to trigger the tooltip.
 
 #### Color thresholds
 
