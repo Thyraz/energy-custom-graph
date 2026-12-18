@@ -59,6 +59,7 @@ const generate = async (
   options: {
     compare?: number[];
     compareData?: Statistics;
+    compareRange?: { start: Date; end: Date };
     serverTimeZone?: string;
     series?: EnergyCustomGraphSeriesConfig[];
     axis?: Record<string, unknown>;
@@ -106,15 +107,15 @@ const generate = async (
     _chartData: [{ type: "line", data: [] }],
   });
   if (options.compare || options.compareData) {
-    const compareStart = START - 24 * HOUR;
-    const compareEnd = END - 24 * HOUR;
+    const compareStart = options.compareRange?.start.getTime() ?? START - 24 * HOUR;
+    const compareEnd = options.compareRange?.end.getTime() ?? END - 24 * HOUR;
     Object.assign(state, {
       _comparePeriodStart: new Date(compareStart),
       _comparePeriodEnd: new Date(compareEnd),
       _statisticsCompare: options.compareData ?? statistics(options.compare!, compareStart),
       _metadataCompare: {},
       _statisticsRangeCompare: { start: compareStart, end: compareEnd },
-      _statisticsPeriodCompare: "hour",
+      _statisticsPeriodCompare: options.period ?? "hour",
     });
   }
   state._generateChart();
@@ -152,6 +153,35 @@ test("compare timespan bars keep their values and separate stack", async () => {
   const main = card._chartData.find((series) => series.id === "main")!;
   const compare = card._chartData.find((series) => series.id === "main--compare")!;
   assert.notEqual(main.stack, compare.stack);
+});
+
+test("daily compare lines keep all values across server DST in a different browser zone", async (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = "Europe/London";
+  // March 24 to April 1 at Vienna midnight. March 29 lasts only 23 hours.
+  const times = [23, 24, 25, 26, 27, 28, 29, 30, 31].map((day) =>
+    Date.UTC(2026, 2, day, day < 29 ? 23 : 22)
+  );
+  const range = (i: number) => ({ start: new Date(times[i]), end: new Date(times[i + 4] - 1) });
+  const data = (i: number) => ({
+    "sensor.test": times.slice(i, i + 4).map((start, j) => ({
+      start, end: times[i + j + 1], change: i + j + 1,
+    })),
+  });
+  const card = await generate([], {
+    serverTimeZone: "Europe/Vienna",
+    chartType: "line",
+    period: "day",
+    range: range(4),
+    data: data(4),
+    compareRange: range(0),
+    compareData: data(0),
+  });
+  assert.deepEqual(numericValues(card._chartData), [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 const assertDrawOrder = (card: CardState, ids: string[]) => {

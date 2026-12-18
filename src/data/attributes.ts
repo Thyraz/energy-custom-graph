@@ -433,6 +433,47 @@ export const buildZonedBucketSequence = (
 };
 
 /**
+ * Project recorder rows onto the corresponding calendar dates in another
+ * timespan. Work in calendar units so a DST change in just one timespan
+ * doesn't move subsequent rows away from the destination buckets.
+ */
+export const createZonedCompareTransform = (
+  period: StatisticsPeriod,
+  timeZone: string | undefined,
+  from: number,
+  to: number
+): ((timestamp: number) => number) | undefined => {
+  if (!timeZone || period === "5minute" || period === "hour") {
+    return undefined;
+  }
+  const formatter = getZonedFormatter(timeZone);
+  const buckets = createZonedBucketing(period, timeZone);
+  if (!formatter || !buckets) {
+    return undefined;
+  }
+  const source = getZonedParts(formatter, buckets.align(from));
+  const target = getZonedParts(formatter, buckets.align(to));
+
+  // Keep the month/day across leap years. Clamp dates such as February 29
+  // to the last day of the destination month, as date-fns addMonths does.
+  if (period !== "week" && source.day === 1 && target.day === 1) {
+    const months = (target.year - source.year) * 12 + target.month - source.month;
+    return (timestamp) => {
+      const { year, month, day } = getZonedParts(formatter, timestamp);
+      const lastDay = new Date(Date.UTC(year, month + months + 1, 0)).getUTCDate();
+      return zonedMidnightToUtc(formatter, year, month + months, Math.min(day, lastDay));
+    };
+  }
+
+  const days = (Date.UTC(target.year, target.month, target.day) -
+    Date.UTC(source.year, source.month, source.day)) / (24 * HOUR_MS);
+  return (timestamp) => {
+    const { year, month, day } = getZonedParts(formatter, timestamp);
+    return zonedMidnightToUtc(formatter, year, month, day + days);
+  };
+};
+
+/**
  * Converts recorder history (fetched with attributes) into statistics keyed by
  * attribute data key. Without bucketing, every attribute change becomes one
  * point, like RAW history. With bucketing, values are aggregated into

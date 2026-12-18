@@ -51,6 +51,7 @@ import {
   buildAttributeStreamParams,
   buildZonedBucketSequence,
   createZonedBucketing,
+  createZonedCompareTransform,
   fetchAttributeHistoryStates,
   getAttributeEntityIds,
   getDataKey,
@@ -5500,7 +5501,7 @@ export class EnergyCustomGraphCard extends LitElement {
     return undefined;
   }
 
-  private _createCompareTransform():
+  private _createCompareTransform(reverse = false):
     | ((timestamp: number) => number)
     | undefined {
     if (!this._periodStart || !this._comparePeriodStart) {
@@ -5510,13 +5511,27 @@ export class EnergyCustomGraphCard extends LitElement {
     const start = this._periodStart;
     const compareStart = this._comparePeriodStart;
 
+    const period = this._statisticsPeriod;
+    if (period && period !== "raw" && period !== "disabled" && period === this._statisticsPeriodCompare) {
+      const zoned = createZonedCompareTransform(
+        period,
+        this.hass?.config?.time_zone,
+        (reverse ? start : compareStart).getTime(),
+        (reverse ? compareStart : start).getTime()
+      );
+      if (zoned) {
+        return zoned;
+      }
+    }
+
+    const direction = reverse ? -1 : 1;
     const compareYearDiff = differenceInYears(start, compareStart);
     if (
       compareYearDiff !== 0 &&
       start.getTime() === startOfYear(start).getTime()
     ) {
       return (timestamp: number) =>
-        addYears(new Date(timestamp), compareYearDiff).getTime();
+        addYears(new Date(timestamp), direction * compareYearDiff).getTime();
     }
 
     const compareMonthDiff = differenceInMonths(start, compareStart);
@@ -5525,7 +5540,7 @@ export class EnergyCustomGraphCard extends LitElement {
       start.getTime() === startOfMonth(start).getTime()
     ) {
       return (timestamp: number) =>
-        addMonths(new Date(timestamp), compareMonthDiff).getTime();
+        addMonths(new Date(timestamp), direction * compareMonthDiff).getTime();
     }
 
     const compareDayDiff = differenceInDays(start, compareStart);
@@ -5534,11 +5549,11 @@ export class EnergyCustomGraphCard extends LitElement {
       start.getTime() === startOfDay(start).getTime()
     ) {
       return (timestamp: number) =>
-        addDays(new Date(timestamp), compareDayDiff).getTime();
+        addDays(new Date(timestamp), direction * compareDayDiff).getTime();
     }
 
     const compareOffset = start.getTime() - compareStart.getTime();
-    return (timestamp: number) => timestamp + compareOffset;
+    return (timestamp: number) => timestamp + direction * compareOffset;
   }
 
   private _shouldApplyBarAlignment(): boolean {
@@ -7181,7 +7196,7 @@ export class EnergyCustomGraphCard extends LitElement {
     if (firstCompareBucket !== undefined) {
       const compareTimestamp =
         firstCompareOriginal ??
-        this._computeCompareOriginalTimestamp(firstCompareBucket);
+        this._createCompareTransform(true)?.(firstCompareBucket);
       const compareDate = toDate(compareTimestamp);
       if (compareDate) {
         groupData.compare.header = this._formatDateTime(compareDate, this._statisticsPeriodCompare);
@@ -7285,42 +7300,6 @@ export class EnergyCustomGraphCard extends LitElement {
     });
 
     return hasContent ? root : null;
-  }
-
-  private _computeCompareOriginalTimestamp(display: number): number | undefined {
-    if (!this._periodStart || !this._comparePeriodStart) {
-      return undefined;
-    }
-
-    const start = this._periodStart;
-    const compareStart = this._comparePeriodStart;
-
-    const compareYearDiff = differenceInYears(start, compareStart);
-    if (
-      compareYearDiff !== 0 &&
-      start.getTime() === startOfYear(start).getTime()
-    ) {
-      return addYears(new Date(display), -compareYearDiff).getTime();
-    }
-
-    const compareMonthDiff = differenceInMonths(start, compareStart);
-    if (
-      compareMonthDiff !== 0 &&
-      start.getTime() === startOfMonth(start).getTime()
-    ) {
-      return addMonths(new Date(display), -compareMonthDiff).getTime();
-    }
-
-    const compareDayDiff = differenceInDays(start, compareStart);
-    if (
-      compareDayDiff !== 0 &&
-      start.getTime() === startOfDay(start).getTime()
-    ) {
-      return addDays(new Date(display), -compareDayDiff).getTime();
-    }
-
-    const compareOffset = start.getTime() - compareStart.getTime();
-    return display - compareOffset;
   }
 
   private _formatNumber(

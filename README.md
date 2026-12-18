@@ -457,6 +457,8 @@ Configure both left and right Y axes individually. The right axis appears automa
 
 Possibility to override the aggregation interval. By default, the card mirrors HA’s energy cards (hours for daily, days for weekly/monthly, months for yearly ranges).
 
+Daily, weekly, monthly and yearly statistics follow the Home Assistant server's time zone, including when you compare timespans from another time zone. Hourly and 5-minute statistics use UTC boundaries.
+
 ```yaml
 aggregation:
   manual: hour          # Used when the card is not linked to the energy date picker
