@@ -59,6 +59,7 @@ const generate = async (
   options: {
     compare?: number[];
     compareData?: Statistics;
+    serverTimeZone?: string;
     series?: EnergyCustomGraphSeriesConfig[];
     axis?: Record<string, unknown>;
     chartType?: EnergyCustomGraphChartType;
@@ -81,7 +82,7 @@ const generate = async (
   card.hass = {
     states: {},
     locale: { language: "en", number_format: "language" },
-    config: { time_zone: "UTC" },
+    config: { time_zone: options.serverTimeZone ?? "UTC" },
   } as never;
   const state = card as unknown as CardState;
   const start = options.range?.start.getTime() ?? START;
@@ -299,6 +300,8 @@ const renderTimespan = async (
     range,
     period,
     chartType,
+    // These fixtures use browser-local calendar boundaries for recorder rows.
+    serverTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     data: {
       "sensor.test": [range.start.getTime(), lastPoint.getTime()].map((start) => ({
         start,
@@ -331,8 +334,10 @@ test("rolling last 12 months with daily aggregation includes the final days", as
 test("energy date picker includes the final hours of a multi-day timespan", async () => {
   const selected = { start: new Date(2026, 9, 10), end: new Date(2026, 9, 13, 23, 59, 59, 999) };
   const range = await resolveTimespan({ mode: "energy" }, selected.end, selected);
+  // Hourly recorder rows start on the UTC hour even in half-hour zones.
+  const lastHour = new Date(Math.floor(range.end.getTime() / HOUR) * HOUR);
   for (const chartType of ["line", "step", "bar"] as const) {
-    const max = await renderTimespan(range, "hour", chartType, new Date(2026, 9, 13, 23));
+    const max = await renderTimespan(range, "hour", chartType, lastHour);
     assert.equal(max, selected.end.getTime());
   }
 });
