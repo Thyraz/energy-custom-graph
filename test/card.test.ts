@@ -39,6 +39,7 @@ interface CardState {
   _getRoundedNow(period: string): Date;
   _resolvePeriod(): { start: Date; end?: Date } | undefined;
   _generateChart(): void;
+  _handleChartZoom(event: CustomEvent<{ start: number; end: number }>): void;
   _formatDateTime(date: Date, period?: StatisticsPeriod | "raw" | "disabled"): string;
 }
 
@@ -67,6 +68,8 @@ const generate = async (
     period?: StatisticsPeriod | "raw";
     range?: { start: Date; end: Date };
     data?: Statistics;
+    dateNameFormat?: "long" | "short";
+    locale?: Record<string, string>;
   } = {}
 ): Promise<CardState> => {
   const { EnergyCustomGraphCard } = await import("../src/energy-custom-graph-card");
@@ -82,7 +85,7 @@ const generate = async (
   const card = new EnergyCustomGraphCard();
   card.hass = {
     states: {},
-    locale: { language: "en", number_format: "language" },
+    locale: { language: "en", number_format: "language", ...options.locale },
     config: { time_zone: options.serverTimeZone ?? "UTC" },
   } as never;
   const state = card as unknown as CardState;
@@ -95,6 +98,7 @@ const generate = async (
       y_axes: [{ id: "left", fit_y_data: true, ...options.axis }],
       show_tooltip: false,
       show_x_axis_pointer: false,
+      date_name_format: options.dateNameFormat,
     },
     _statistics: options.data ?? statistics(values, start),
     _metadata: {},
@@ -294,6 +298,98 @@ test("compare-only bars retain their configured position when main data is missi
     ));
     assert.ok(!card._chartData.some((item) => item.id === "missing"));
   }
+});
+
+const axisLabel = (card: CardState, date: Date): string => {
+  const axis = (card._chartOptions!.xAxis as XAxisOption[])[0];
+  const formatter = (axis.axisLabel as { formatter?: (value: number) => string } | undefined)?.formatter;
+  assert.equal(typeof formatter, "function");
+  return (formatter as (value: number) => string)(date.getTime());
+};
+
+test("date name format localizes monthly labels while keeping tooltip dates complete", async () => {
+  const month = new Date("2026-11-01T12:00:00Z");
+  const january = new Date("2027-01-01T12:00:00Z");
+  for (const language of ["en", "de", "fr"]) {
+    for (const dateNameFormat of [undefined, "long", "short"] as const) {
+      const card = await generate([3], {
+        period: "month", dateNameFormat,
+        locale: { language, time_zone: "server" },
+      });
+      const format = (date: Date, options: Intl.DateTimeFormatOptions) =>
+        new Intl.DateTimeFormat(language, { ...options, timeZone: "UTC" }).format(date);
+      assert.equal(axisLabel(card, month), format(month, { month: dateNameFormat ?? "long" }));
+      assert.equal(axisLabel(card, january), `{bold|${format(january, { month: dateNameFormat ?? "long", year: "numeric" })}}`);
+      assert.equal(card._formatDateTime(month, "month"), format(month, { month: "long", year: "numeric" }));
+    }
+  }
+});
+
+test("date name format covers automatic month, weekday, and day/month labels", async () => {
+  const start = new Date("2026-01-01T00:00:00Z");
+  const date = new Date("2026-02-02T12:00:00Z");
+  for (const language of ["en", "de"]) {
+    for (const dateNameFormat of ["long", "short"] as const) {
+      for (const [days, options] of [
+        [100, { month: dateNameFormat }],
+        [30, { month: dateNameFormat, day: "numeric" }],
+        [7, { weekday: dateNameFormat }],
+      ] as const) {
+        const card = await generate([3], {
+          dateNameFormat, locale: { language, time_zone: "server" },
+          range: { start, end: new Date(start.getTime() + days * 24 * HOUR) },
+        });
+        assert.equal(axisLabel(card, date), new Intl.DateTimeFormat(language, { ...options, timeZone: "UTC" }).format(date));
+      }
+    }
+  }
+});
+
+test("date labels respect the selected HA time zone at month and year boundaries", async () => {
+  const date = new Date("2026-01-01T00:00:00Z");
+  const timeZone = "America/Los_Angeles";
+  const card = await generate([3], {
+    period: "month", dateNameFormat: "short", locale: { language: "en", time_zone: timeZone },
+  });
+  assert.equal(axisLabel(card, date), new Intl.DateTimeFormat("en", { month: "short", timeZone }).format(date));
+});
+
+test("date labels keep adapting to zoom and reset when the timespan changes", async () => {
+  const start = new Date("2026-01-01T00:00:00Z");
+  const end = new Date(start.getTime() + 100 * 24 * HOUR);
+  const date = new Date("2026-02-02T12:00:00Z");
+  const card = await generate([3], { range: { start, end }, dateNameFormat: "short", locale: { time_zone: "server" } });
+  const options = card._chartOptions;
+  card._handleChartZoom({ detail: { start: 0, end: 6 } } as CustomEvent<{ start: number; end: number }>);
+  assert.notEqual(card._chartOptions, options, "zoom must refresh the formatter passed to HA");
+  assert.equal(axisLabel(card, date), new Intl.DateTimeFormat("en", { weekday: "short", timeZone: "UTC" }).format(date));
+  card._handleChartZoom({ detail: { start: 0, end: 100 } } as CustomEvent<{ start: number; end: number }>);
+  assert.equal(axisLabel(card, date), new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(date));
+  card._handleChartZoom({ detail: { start: 0, end: 6 } } as CustomEvent<{ start: number; end: number }>);
+  card._periodStart = new Date(start.getTime() + 24 * HOUR);
+  card._periodEnd = new Date(end.getTime() + 24 * HOUR);
+  card._lastRenderedRange = { start: card._periodStart.getTime(), end: card._periodEnd.getTime() };
+  card._statisticsRange = { ...card._lastRenderedRange };
+  card._statistics = statistics([3], card._periodStart.getTime());
+  card._generateChart();
+  assert.equal(axisLabel(card, date), new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(date));
+});
+
+test("date name format preserves clock preferences, seconds, and yearly labels", async () => {
+  const start = new Date("2026-01-01T12:00:00Z");
+  for (const [minutes, time_format, options] of [
+    [120, "24", { hour: "numeric", minute: "2-digit", hourCycle: "h23" }],
+    [120, "12", { hour: "numeric", minute: "2-digit", hourCycle: "h12" }],
+    [4, "24", { hour: "numeric", minute: "2-digit", second: "2-digit", hourCycle: "h23" }],
+  ] as const) {
+    const card = await generate([3], {
+      dateNameFormat: "short", period: "raw", locale: { time_format, time_zone: "server" },
+      range: { start, end: new Date(start.getTime() + minutes * 60000) },
+    });
+    assert.equal(axisLabel(card, start), new Intl.DateTimeFormat("en", { ...options, timeZone: "UTC" }).format(start));
+  }
+  const card = await generate([3], { period: "year", dateNameFormat: "short", locale: { time_zone: "server" } });
+  assert.equal(axisLabel(card, start), "2026");
 });
 
 test("fit to data preserves explicit Y axis bounds", async () => {

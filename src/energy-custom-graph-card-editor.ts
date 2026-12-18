@@ -918,6 +918,7 @@ export class EnergyCustomGraphCardEditor
   private _renderChartMoreOptions(cfg: EnergyCustomGraphCardConfig) {
     const count =
       (cfg.chart_height ? 1 : 0) +
+      (cfg.date_name_format === "short" ? 1 : 0) +
       (cfg.bar_alignment && cfg.bar_alignment !== "center" ? 1 : 0);
     const expanded = this._chartMoreExpanded || count > 0;
     return this._renderMoreBlock({
@@ -927,6 +928,13 @@ export class EnergyCustomGraphCardEditor
         this._chartMoreExpanded = !expanded;
       },
       body: html`
+        ${this._renderInlineButtonToggleGroup(
+          "Date names",
+          [{ value: "long", label: "Long form" }, { value: "short", label: "Short form" }],
+          cfg.date_name_format ?? "long",
+          (value) => this._updateConfig("date_name_format", value)
+        )}
+        <p class="hint">Applies to month and weekday names on the X axis. Tooltip dates are unchanged.</p>
         ${this._renderTextInput({
           label: "Chart height",
           helper: "CSS height, ignored in section layout.",

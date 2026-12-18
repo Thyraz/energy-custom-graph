@@ -234,6 +234,7 @@ export class EnergyCustomGraphCard extends LitElement {
   @state() private _isLoading = false;
   @state() private _chartData: SeriesOption[] = [];
   @state() private _chartOptions?: ECOption;
+  private _xAxisZoomRatio = 1;
   @state() private _headerChip?: HeaderChipRender;
   @state() private _disabledMessage?: string;
   @state() private _usesSectionLayout = false;
@@ -4433,9 +4434,23 @@ export class EnergyCustomGraphCard extends LitElement {
           .options=${this._chartOptions}
           .height=${chartHeight}
           .expandLegend=${this._config?.expand_legend}
+          @chart-zoom=${this._handleChartZoom}
         ></ha-chart-base>
       </div>
     `;
+  }
+
+  private _handleChartZoom(event: CustomEvent<{ start: number; end: number }>): void {
+    const { start, end } = event.detail;
+    const ratio = Math.min(1, (end - start) / 100);
+    if (!Number.isFinite(ratio) || ratio <= 0 || ratio === this._xAxisZoomRatio) {
+      return;
+    }
+    this._xAxisZoomRatio = ratio;
+    if (this._chartOptions) {
+      // Refresh HA's axis labels after its visible range changes.
+      this._chartOptions = { ...this._chartOptions };
+    }
   }
 
   private _generateChart(): void {
@@ -4801,6 +4816,13 @@ export class EnergyCustomGraphCard extends LitElement {
       this._statisticsRange.end
     );
 
+    const previousXAxis = (this._chartOptions?.xAxis as XAxisOption[] | undefined)?.[0];
+    if (
+      Number(previousXAxis?.min) !== this._periodStart.getTime() ||
+      Number(previousXAxis?.max) !== axisMax
+    ) {
+      this._xAxisZoomRatio = 1;
+    }
     const xAxis: XAxisOption[] = [
       {
         id: "primary",
@@ -5033,7 +5055,11 @@ export class EnergyCustomGraphCard extends LitElement {
         },
       };
     }
-    return {};
+    return {
+      axisLabel: {
+        formatter: (value: number) => this._formatXAxisTimeLabel(value),
+      },
+    };
   }
 
   private _computeXAxisMax(
@@ -7355,13 +7381,67 @@ export class EnergyCustomGraphCard extends LitElement {
 
   private _formatXAxisMonthLabel(value: number): string {
     const date = new Date(value);
+    const january = this._getXAxisDateParts(date).month === 1;
+    const month = this._config?.date_name_format === "short" ? "short" : "long";
     const label = this._formatDatePart(
       date,
-      date.getMonth() === 0
-        ? { month: "long", year: "numeric" }
-        : { month: "long" }
+      january ? { month, year: "numeric" } : { month }
     );
-    return date.getMonth() === 0 ? `{bold|${label}}` : label;
+    return january ? `{bold|${label}}` : label;
+  }
+
+  private _getXAxisDateParts(date: Date): { month: number; day: number; midnight: boolean } {
+    const { timeZone } = this._getDateTimeFormatterContext();
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        month: "numeric", day: "numeric", hour: "numeric",
+        minute: "numeric", second: "numeric", hourCycle: "h23", timeZone,
+      }).formatToParts(date);
+      const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((item) => item.type === type)?.value);
+      return {
+        month: part("month"), day: part("day"),
+        midnight: part("hour") === 0 && part("minute") === 0 && part("second") === 0,
+      };
+    } catch {
+      return {
+        month: date.getMonth() + 1, day: date.getDate(),
+        midnight: date.getHours() === 0 && date.getMinutes() === 0 && date.getSeconds() === 0,
+      };
+    }
+  }
+
+  private _formatXAxisTimeLabel(value: number): string {
+    const date = new Date(value);
+    const axis = (this._chartOptions?.xAxis as XAxisOption[] | undefined)?.[0];
+    const minutes = (Number(axis?.max) - Number(axis?.min)) / 60000 * this._xAxisZoomRatio;
+    const days = minutes / (24 * 60);
+    const names = this._config?.date_name_format === "short" ? "short" : "long";
+    const parts = this._getXAxisDateParts(date);
+
+    // Keep HA's range-dependent labels, with one format for all date names.
+    if (days > 88) {
+      return this._formatXAxisMonthLabel(value);
+    }
+    if (days > 7) {
+      const label = this._formatDatePart(date, { month: names, day: "numeric" });
+      return parts.day === 1 ? `{bold|${label}}` : label;
+    }
+    if (days > 2) {
+      return this._formatDatePart(date, { weekday: names });
+    }
+    if (minutes >= 5 && parts.midnight) {
+      return `{bold|${this._formatDatePart(date, { month: names, day: "numeric" })}}`;
+    }
+    const timeFormat = this.hass?.locale?.time_format;
+    const hour12 = timeFormat === "12" || (timeFormat !== "24" &&
+      new Intl.DateTimeFormat(timeFormat === "system" ? undefined : this.hass?.locale?.language, {
+        hour: "numeric",
+      }).resolvedOptions().hour12);
+    return this._formatDatePart(date, {
+      hour: "numeric", minute: "2-digit",
+      ...(minutes < 5 ? { second: "2-digit" } : {}),
+      hourCycle: hour12 ? "h12" : "h23",
+    });
   }
 
   private _formatXAxisYearLabel(value: number): string {

@@ -247,6 +247,7 @@ export interface EnergyCustomGraphCardConfig extends LovelaceCardConfig {
   timespan?: EnergyCustomGraphTimespanConfig;
   series: EnergyCustomGraphSeriesConfig[];
   chart_height?: string;
+  date_name_format?: "long" | "short";
   hide_legend?: boolean;
   expand_legend?: boolean;
   color_cycle?: string[];

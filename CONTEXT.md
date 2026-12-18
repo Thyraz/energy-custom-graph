@@ -172,6 +172,10 @@ _Avoid_: Legend marker, legend bullet
 The horizontal date/time axis of the chart.
 _Avoid_: Time scale
 
+**Date name format**:
+The choice of full or abbreviated month and weekday names on the X axis in the user's language.
+_Avoid_: Month format, weekday format
+
 **Y axis**:
 The vertical value axis a series is assigned to; the card supports left and right Y axes.
 _Avoid_: Scale
