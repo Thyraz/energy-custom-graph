@@ -47,10 +47,9 @@ Preserve existing behavior where practical and avoid unnecessary breaking change
 
 ## Workspace reference sources
 
-- The workspace root is `/Users/tobias/Development/energy-cards`; this repository lives in `energy-custom-graph/`.
-- Treat sibling folders in the workspace root as read-only reference sources unless explicitly told to edit them.
-- `frontend.old/` and `frontend.new/` are Home Assistant frontend snapshots for regression comparison.
-- Other sibling custom-card repositories may be present for best-practice reference implementations.
+- Use the root of this Git repository as the project workspace.
+- Use external Home Assistant frontend snapshots or other cards for comparison only when the user provides their locations.
+- Treat those references as read-only unless explicitly asked to edit them.
 
 ## Documentation
 - Update `README.md` only when installation, usage, configuration, features, or visible behavior changes.
