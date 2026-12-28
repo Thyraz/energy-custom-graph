@@ -28,6 +28,10 @@ interface Request {
 }
 
 interface TestCard {
+  disconnectedCallback(): void;
+  _restartRawStream(target: "main" | "compare"): Promise<void>;
+  _statistics?: unknown;
+  _isLoading: boolean;
   _chartData: SeriesOption[];
   _chartOptions?: ECOption;
   _config: EnergyCustomGraphCardConfig;
@@ -40,7 +44,7 @@ interface TestCard {
 const load = async (
   series: EnergyCustomGraphSeriesConfig[],
   aggregation: EnergyCustomGraphCardConfig["aggregation"],
-  respond: (request: Request) => unknown,
+  respond: (request: Request, card: TestCard) => unknown,
   rangeEnd = end
 ) => {
   const { EnergyCustomGraphCard } = await import("../src/energy-custom-graph-card");
@@ -52,6 +56,7 @@ const load = async (
   });
   const calls: Request[] = [];
   const card = new EnergyCustomGraphCard() as unknown as TestCard;
+  Object.defineProperty(card, "isConnected", { value: true, configurable: true });
   Object.assign(card, {
     hass: {
       config: { time_zone: "UTC" }, states: {}, locale: { language: "en" },
@@ -63,7 +68,7 @@ const load = async (
       },
       callWS: async (request: Request) => {
         calls.push(request);
-        return request.type === "recorder/get_statistics_metadata" ? [] : respond(request);
+        return request.type === "recorder/get_statistics_metadata" ? [] : respond(request, card);
       },
     },
     _config: {
@@ -144,9 +149,42 @@ test("explicit RAW shares history across offset attributes and calculations at e
   assert.deepEqual(points("sum"), [[start, 23], [start + 41000, 24], [start + 60000, 27]]);
 });
 
+const live: EnergyCustomGraphSeriesConfig = {
+  id: "current", statistic_id: "sensor.live", chart_type: "line",
+};
+
+const disconnect = (card: TestCard) => {
+  Object.defineProperty(card, "isConnected", { value: false });
+  card.disconnectedCallback();
+};
+
+test("a raw history response after disconnect cannot reopen the stream", async () => {
+  const { card, calls } = await load([live], { manual: "raw" }, (_request, pending) => {
+    disconnect(pending);
+    return { "sensor.live": [{ lu: start / 1000, s: "1" }] };
+  });
+
+  assert.ok(calls.some((request) => request.type === "history/history_during_period"));
+  assert.ok(!calls.some((request) => request.type === "history/stream"));
+  assert.equal(card._statistics, undefined);
+  assert.equal(card._isLoading, false);
+});
+
+test("disconnect during a raw stream restart prevents a second subscription", async () => {
+  const { card, calls } = await load([live], { manual: "raw" }, () => ({
+    "sensor.live": [{ lu: start / 1000, s: "1" }],
+  }));
+  const subscriptions = () => calls.filter((request) => request.type === "history/stream").length;
+  assert.equal(subscriptions(), 1);
+  const restarting = card._restartRawStream("main");
+  disconnect(card);
+  await restarting;
+  assert.equal(subscriptions(), 1);
+});
+
 test("rolling RAW offsets refresh every minute even with an active unshifted stream", async () => {
   const { card, calls, points } = await load([
-    { id: "current", statistic_id: "sensor.live", chart_type: "line" },
+    live,
     shifted,
   ], { manual: "raw" }, (request) => ({
     [request.entity_ids[0]]: [{ lu: (Date.parse(request.start_time) + (end - start) / 10) / 1000, s: "1" }],
