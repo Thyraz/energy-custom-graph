@@ -18,6 +18,9 @@ if (typeof customElements === "undefined") {
 }
 
 interface CardState {
+  _activeFetchCounters: { main: number };
+  _scheduleLoad(key?: "main" | "compare"): void;
+  _loadStatistics(key: "main" | "compare"): void;
   _config: EnergyCustomGraphCardConfig;
   _statistics: Statistics;
   _metadata: Record<string, never>;
@@ -485,6 +488,44 @@ test("fit to data preserves explicit Y axis bounds", async () => {
   assert.equal(axis.min, 0);
   assert.equal(axis.max, 10);
   assert.equal(axis.scale, true);
+});
+
+test("only the initial main load skips the debounce for fixed and relative timespans", async (t) => {
+  const { EnergyCustomGraphCard } = await import("../src/energy-custom-graph-card");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  Object.assign(globalThis, { window: { setTimeout } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "window"); });
+
+  for (const timespan of [
+    { mode: "fixed" },
+    { mode: "relative", period: "last_24_hours" },
+    { mode: "energy" },
+  ] as const) {
+    const card = new EnergyCustomGraphCard() as unknown as CardState;
+    Object.defineProperty(card, "isConnected", { value: true });
+    card._config = { type: "custom:energy-custom-graph-card", series: [], timespan };
+    const loads: string[] = [];
+    card._loadStatistics = (key) => { loads.push(key); };
+
+    card._scheduleLoad();
+    card._scheduleLoad();
+    card._scheduleLoad("compare");
+    assert.deepEqual(loads, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(loads, timespan.mode === "energy" ? [] : ["main"]);
+    t.mock.timers.tick(499);
+    assert.deepEqual(loads, ["main", "compare"]);
+
+    // Simulate the first request having started before changing the timespan.
+    card._activeFetchCounters.main = 1;
+    card._scheduleLoad();
+    t.mock.timers.tick(100);
+    card._scheduleLoad();
+    t.mock.timers.tick(499);
+    assert.equal(loads.length, 2);
+    t.mock.timers.tick(1);
+    assert.deepEqual(loads, ["main", "compare", "main"]);
+  }
 });
 
 const resolveTimespan = async (

@@ -367,6 +367,13 @@ export class EnergyCustomGraphCard extends LitElement {
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
+    // Discard pending replies before they can attach a stream to a removed card.
+    for (const key of ["main", "compare"] as const) {
+      if (this._fetchStates.get(key)?.inFlight) {
+        ++this._activeFetchCounters[key];
+      }
+    }
+    this._isLoading = false;
     if (this._visibilityListenerAttached && typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this._handleVisibilityChange);
       this._visibilityListenerAttached = false;
@@ -1181,6 +1188,13 @@ export class EnergyCustomGraphCard extends LitElement {
     if (state.timeout) {
       clearTimeout(state.timeout);
     }
+    // Only skip the initial wait for a self-contained period. Coalesce later
+    // changes and keep the energy date picker and comparison timing unchanged.
+    const firstLoad =
+      key === "main" &&
+      this.isConnected &&
+      this._activeFetchCounters.main === 0 &&
+      !this._needsEnergyCollection(this._config);
     state.timeout = window.setTimeout(() => {
       state.timeout = undefined;
       if (!this._isPageVisible) {
@@ -1192,7 +1206,7 @@ export class EnergyCustomGraphCard extends LitElement {
         return;
       }
       void this._loadStatistics(key);
-    }, 500);
+    }, firstLoad ? 0 : 500);
   }
 
   private _scheduleLiveHourLoad(target: "main" | "compare"): void {
@@ -3296,7 +3310,7 @@ export class EnergyCustomGraphCard extends LitElement {
   }
 
   private async _setupRawStream(target: "main" | "compare"): Promise<void> {
-    if (!this.hass || !this._shouldUseRawStream(target)) {
+    if (!this.isConnected || !this.hass || !this._shouldUseRawStream(target)) {
       return;
     }
 
